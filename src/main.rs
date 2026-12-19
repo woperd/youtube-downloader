@@ -21,8 +21,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "Скачать видео с YouTube";
-const WIN_W: f32 = 860.0;
-const WIN_H: f32 = 794.0;
+/// Размер окна по умолчанию (его можно свободно менять и разворачивать)
+const WIN_W: f32 = 1100.0;
+const WIN_H: f32 = 930.0;
+/// Минимальный размер окна, при котором интерфейс помещается без обрезки
+const MIN_W: f32 = 860.0;
+const MIN_H: f32 = 794.0;
 const PAD_X: i8 = 24;
 const PAD_TOP: f32 = 16.0;
 const PAD_BOTTOM: f32 = 14.0;
@@ -2178,9 +2182,10 @@ impl App {
         ui.add_space(10.0);
         self.draw_queue(ui, time);
 
-        // ---- Журнал ----
+        // ---- Журнал (занимает всё оставшееся место и растёт вместе с окном) ----
         ui.add_space(10.0);
-        glass_area(ui, &th, 174.0, 20, Margin::symmetric(12, 10), |ui| {
+        let log_h = ui.available_height().max(174.0);
+        glass_area(ui, &th, log_h, 20, Margin::symmetric(12, 10), |ui| {
             let h = ui.available_height();
             egui::ScrollArea::vertical()
                 .id_salt("log")
@@ -5231,10 +5236,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([WIN_W, WIN_H])
-            .with_min_inner_size([WIN_W, WIN_H])
-            .with_max_inner_size([WIN_W, WIN_H])
-            .with_resizable(false)
-            .with_maximize_button(false)
+            .with_min_inner_size([MIN_W, MIN_H])
+            .with_resizable(true)
             .with_title(APP_TITLE)
             .with_icon(make_icon(&default_theme)),
         centered: true,
