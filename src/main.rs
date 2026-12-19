@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "Скачать видео с YouTube";
 const WIN_W: f32 = 860.0;
-const WIN_H: f32 = 652.0;
+const WIN_H: f32 = 794.0;
 const PAD_X: i8 = 24;
 const PAD_TOP: f32 = 16.0;
 const PAD_BOTTOM: f32 = 14.0;
@@ -69,6 +69,7 @@ struct Cli {
     screenshot: Option<String>,
     screenshot_delay_ms: Option<u64>,
     screenshot_exit: bool,
+    queue_urls: Vec<String>,
 }
 
 impl Cli {
@@ -96,6 +97,11 @@ impl Cli {
                     c.screenshot_delay_ms = take(&mut i).and_then(|v| v.parse().ok())
                 }
                 "--screenshot-exit" => c.screenshot_exit = true,
+                "--queue-url" => {
+                    if let Some(u) = take(&mut i) {
+                        c.queue_urls.push(u);
+                    }
+                }
                 _ => {}
             }
             i += 1;
@@ -130,25 +136,88 @@ enum Job {
         cancel: Arc<AtomicBool>,
         pid_slot: Arc<AtomicU32>,
     },
-    Info {
-        id: u64,
-        pid: u32,
-        started: Instant,
-        json: String,
-        error: String,
-    },
     Download {
         id: u64,
         pid: u32,
         state: DownloadState,
+        /// Если скачивание запущено из очереди — id элемента очереди.
+        queue_item: Option<u64>,
     },
 }
 
 impl Job {
     fn id(&self) -> u64 {
         match self {
-            Job::Deps { id, .. } | Job::Info { id, .. } | Job::Download { id, .. } => *id,
+            Job::Deps { id, .. } | Job::Download { id, .. } => *id,
         }
+    }
+}
+
+/// Проверка ссылки идёт независимо от скачивания, чтобы можно было добавлять
+/// новые видео в очередь, пока идёт загрузка.
+struct InfoJob {
+    id: u64,
+    pid: u32,
+    key: String,
+    started: Instant,
+    json: String,
+    error: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueueStatus {
+    Pending,
+    Running,
+    Done,
+    Error,
+    Cancelled,
+}
+
+#[derive(Clone)]
+struct QueueItem {
+    id: u64,
+    url: String,
+    title: String,
+    quality: usize,
+    playlist: bool,
+    subtitles: bool,
+    folder: String,
+    status: QueueStatus,
+    percent: f64,
+    message: String,
+    output_file: String,
+}
+
+/// Параметры одного скачивания (из полей интерфейса или из элемента очереди).
+struct DownloadRequest {
+    url: String,
+    folder: String,
+    quality: usize,
+    playlist: bool,
+    subtitles: bool,
+}
+
+impl QueueItem {
+    fn to_request(&self) -> DownloadRequest {
+        DownloadRequest {
+            url: self.url.clone(),
+            folder: self.folder.clone(),
+            quality: self.quality,
+            playlist: self.playlist,
+            subtitles: self.subtitles,
+        }
+    }
+}
+
+fn queue_quality_label(quality: usize) -> &'static str {
+    match quality.min(qualities().len() - 1) {
+        0 => "Лучшее",
+        1 => "1080p",
+        2 => "720p",
+        3 => "480p",
+        4 => "360p",
+        5 => "MP3",
+        _ => "M4A",
     }
 }
 
@@ -183,11 +252,16 @@ struct App {
 
     // Задачи и каналы
     job: Option<Job>,
+    info_job: Option<InfoJob>,
     next_job_id: u64,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     deps_ready: bool,
     url_dirty_at: Option<Instant>,
+
+    // Очередь скачивания
+    queue: Vec<QueueItem>,
+    next_queue_id: u64,
 
     // Автоматизация / тесты
     pending_auto_download: bool,
@@ -254,11 +328,14 @@ impl App {
             percent: 0.0,
             log: Vec::new(),
             job: None,
+            info_job: None,
             next_job_id: 1,
             tx,
             rx,
             deps_ready: paths.deps_ready(),
             url_dirty_at: None,
+            queue: Vec::new(),
+            next_queue_id: 1,
             pending_auto_download: cli.auto_download,
             pending_close: false,
             exit_at: cli.exit_after.map(|s| Instant::now() + Duration::from_secs(s)),
@@ -275,6 +352,37 @@ impl App {
             screenshot_exit: cli.screenshot_exit && cli.screenshot.is_some(),
             paths,
         };
+
+        // Элементы очереди из командной строки (--queue-url ...): ставим в очередь
+        // с текущими параметрами (качество, папка, плейлист, субтитры).
+        for u in &cli.queue_urls {
+            if let Some(url) = extract_url(u) {
+                let id = app.next_queue_id;
+                app.next_queue_id += 1;
+                let is_video = qualities()[app.quality.min(qualities().len() - 1)].kind
+                    == QualityKind::Video;
+                let mut folder = app.folder.trim().trim_matches('"').to_string();
+                if folder.is_empty() {
+                    folder = default_folder();
+                }
+                let abs = std::path::absolute(PathBuf::from(&folder))
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(folder);
+                app.queue.push(QueueItem {
+                    id,
+                    title: url.clone(),
+                    url,
+                    quality: app.quality.min(qualities().len() - 1),
+                    playlist: app.playlist,
+                    subtitles: app.subtitles && is_video,
+                    folder: abs,
+                    status: QueueStatus::Pending,
+                    percent: 0.0,
+                    message: String::new(),
+                    output_file: String::new(),
+                });
+            }
+        }
 
         if !app.url.is_empty() {
             let now = Instant::now();
@@ -311,7 +419,9 @@ impl App {
     }
 
     fn edit_enabled(&self) -> bool {
-        !self.is_downloading() && !self.is_installing()
+        // Поля ввода остаются доступными во время скачивания — можно сразу
+        // добавлять следующие видео в очередь.
+        !self.is_installing()
     }
 
     fn can_download(&self) -> bool {
@@ -320,6 +430,19 @@ impl App {
             && !self.is_downloading()
             && !self.is_installing()
             && !self.is_live
+    }
+
+    fn can_enqueue(&self) -> bool {
+        self.deps_ready
+            && extract_url(&self.url).is_some()
+            && !self.is_installing()
+            && !self.is_live
+    }
+
+    fn queue_has_active(&self) -> bool {
+        self.queue
+            .iter()
+            .any(|q| matches!(q.status, QueueStatus::Pending | QueueStatus::Running))
     }
 
     fn can_cancel(&self) -> bool {
@@ -414,7 +537,7 @@ impl App {
     }
 
     fn retry_info(&mut self) {
-        if self.job.is_some() || !self.deps_ready {
+        if !self.deps_ready {
             return;
         }
         if extract_url(&self.url).is_none() {
@@ -431,7 +554,7 @@ impl App {
     }
 
     fn start_info_fetch(&mut self) {
-        if !self.deps_ready || self.job.is_some() {
+        if !self.deps_ready {
             return;
         }
         let Some(url) = extract_url(&self.url) else {
@@ -441,7 +564,16 @@ impl App {
         if self.info_key == key && self.info_loaded {
             return;
         }
-        self.info_key = key;
+        if let Some(ij) = &self.info_job {
+            if ij.key == key {
+                return;
+            }
+        }
+        // Прерываем устаревшую проверку ссылки (она не связана со скачиванием)
+        if let Some(ij) = self.info_job.take() {
+            kill_tree(ij.pid);
+        }
+        self.info_key = key.clone();
         self.info_loaded = false;
         self.is_live = false;
         self.thumb_url = None;
@@ -453,9 +585,10 @@ impl App {
         let cmd = ytdlp_command(&self.paths, &args);
         match spawn_job(id, self.tx.clone(), cmd) {
             Ok(pid) => {
-                self.job = Some(Job::Info {
+                self.info_job = Some(InfoJob {
                     id,
                     pid,
+                    key,
                     started: Instant::now(),
                     json: String::new(),
                     error: String::new(),
@@ -469,7 +602,11 @@ impl App {
         }
     }
 
-    fn complete_info(&mut self, ctx: &egui::Context, code: i32, json: String, error: String) {
+    fn complete_info(&mut self, ctx: &egui::Context, code: i32, json: String, error: String, key: String) {
+        // Пока шла проверка, ссылка в поле ввода могла измениться
+        if key != self.info_key {
+            return;
+        }
         if code == 0 && !json.is_empty() {
             match parse_info(&json) {
                 Ok(info) => {
@@ -508,44 +645,43 @@ impl App {
         self.info = InfoState::Error(msg);
     }
 
-    // ------------------------------------------------------------------ скачивание
+    // ------------------------------------------------------------------ скачивание и очередь
 
-    fn start_download(&mut self) {
+    /// Запускает скачивание с заданными параметрами. Возвращает true, если процесс запущен.
+    fn start_download_now(&mut self, req: DownloadRequest, queue_item: Option<u64>) -> bool {
         if self.job.is_some() {
-            return;
+            return false;
         }
         if !self.deps_ready {
-            self.pending_auto_download = true;
-            self.start_deps(false);
-            return;
+            if queue_item.is_none() {
+                self.pending_auto_download = true;
+                self.start_deps(false);
+            }
+            return false;
         }
-        let Some(url) = extract_url(&self.url) else {
+        let Some(url) = extract_url(&req.url) else {
             self.set_status("Вставьте корректную ссылку на видео.", StatusKind::Error);
-            return;
+            return false;
         };
-        let mut folder = self.folder.trim().trim_matches('"').to_string();
+        let mut folder = req.folder.trim().trim_matches('"').to_string();
         if folder.is_empty() {
             folder = default_folder();
         }
         let folder_path = PathBuf::from(&folder);
         if let Err(e) = std::fs::create_dir_all(&folder_path) {
             self.set_status(format!("Не удалось создать папку: {e}"), StatusKind::Error);
-            return;
+            return false;
         }
         let abs = std::path::absolute(&folder_path).unwrap_or(folder_path);
         let folder_s = abs.to_string_lossy().into_owned();
-        self.folder = folder_s.clone();
-
-        let q_index = self.quality.min(qualities().len() - 1);
-        let subs = self.subtitles && qualities()[q_index].kind == QualityKind::Video;
-        let playlist = self.playlist;
-        let q_name = qualities()[q_index].name;
-
-        // Если ещё идёт проверка ссылки — прерываем её
-        if let Some(Job::Info { pid, .. }) = &self.job {
-            kill_tree(*pid);
-            self.job = None;
+        if queue_item.is_none() {
+            self.folder = folder_s.clone();
         }
+
+        let q_index = req.quality.min(qualities().len() - 1);
+        let subs = req.subtitles && qualities()[q_index].kind == QualityKind::Video;
+        let playlist = req.playlist;
+        let q_name = qualities()[q_index].name;
 
         let id = self.next_job_id;
         self.next_job_id += 1;
@@ -569,15 +705,133 @@ impl App {
                 self.last_output_file.clear();
                 self.status_tip = None;
                 self.set_status("Подготовка…", StatusKind::Normal);
-                self.save_settings_if_user();
+                if queue_item.is_none() {
+                    self.save_settings_if_user();
+                } else if let Some(qid) = queue_item {
+                    if let Some(q) = self.queue.iter_mut().find(|q| q.id == qid) {
+                        q.status = QueueStatus::Running;
+                        q.percent = 0.0;
+                        q.message.clear();
+                    }
+                }
                 self.job = Some(Job::Download {
                     id,
                     pid,
                     state: DownloadState::new(abs),
+                    queue_item,
                 });
+                true
             }
             Err(e) => {
                 self.set_status(format!("Не удалось запустить yt-dlp: {e}"), StatusKind::Error);
+                false
+            }
+        }
+    }
+
+    /// Кнопка «Скачать»: скачать текущую ссылку сразу.
+    fn start_download(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        if !self.deps_ready {
+            self.pending_auto_download = true;
+            self.start_deps(false);
+            return;
+        }
+        let Some(url) = extract_url(&self.url) else {
+            self.set_status("Вставьте корректную ссылку на видео.", StatusKind::Error);
+            return;
+        };
+        let q_index = self.quality.min(qualities().len() - 1);
+        let subs = self.subtitles && qualities()[q_index].kind == QualityKind::Video;
+        let req = DownloadRequest {
+            url,
+            folder: self.folder.clone(),
+            quality: q_index,
+            playlist: self.playlist,
+            subtitles: subs,
+        };
+        self.start_download_now(req, None);
+    }
+
+    /// Кнопка «В очередь»: добавляет текущую ссылку с выбранными параметрами в очередь
+    /// и очищает поле ссылки, чтобы можно было сразу вставить следующую.
+    fn enqueue_current(&mut self) {
+        if !self.deps_ready {
+            return;
+        }
+        let Some(url) = extract_url(&self.url) else {
+            self.set_status("Вставьте корректную ссылку на видео.", StatusKind::Error);
+            return;
+        };
+        let q_index = self.quality.min(qualities().len() - 1);
+        let is_video = qualities()[q_index].kind == QualityKind::Video;
+        let key = format!("{url}|{}", self.playlist);
+        let title = match &self.info {
+            InfoState::Loaded(m) if self.info_loaded && self.info_key == key => m.title.clone(),
+            _ => String::new(),
+        };
+        let mut folder = self.folder.trim().trim_matches('"').to_string();
+        if folder.is_empty() {
+            folder = default_folder();
+        }
+        let abs = std::path::absolute(PathBuf::from(&folder))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(folder);
+        let id = self.next_queue_id;
+        self.next_queue_id += 1;
+        let display_title = if title.is_empty() {
+            url.clone()
+        } else {
+            title.clone()
+        };
+        self.queue.push(QueueItem {
+            id,
+            url,
+            title,
+            quality: q_index,
+            playlist: self.playlist,
+            subtitles: self.subtitles && is_video,
+            folder: abs,
+            status: QueueStatus::Pending,
+            percent: 0.0,
+            message: String::new(),
+            output_file: String::new(),
+        });
+        // Очищаем поле ссылки и карточку — готово для следующей ссылки
+        if let Some(ij) = self.info_job.take() {
+            kill_tree(ij.pid);
+        }
+        self.url.clear();
+        self.url_dirty_at = None;
+        self.clear_info();
+        let pos = self.queue.len();
+        self.set_status(format!("В очередь #{pos}: {display_title}"), StatusKind::Ok);
+    }
+
+    /// Запускает следующий элемент очереди, когда ничего не скачивается.
+    fn process_queue(&mut self) {
+        if self.job.is_some() || !self.deps_ready || self.pending_auto_download {
+            return;
+        }
+        let Some(idx) = self
+            .queue
+            .iter()
+            .position(|q| q.status == QueueStatus::Pending)
+        else {
+            return;
+        };
+        let item = self.queue[idx].clone();
+        let ok = self.start_download_now(item.to_request(), Some(item.id));
+        if !ok {
+            // Не удалось запустить (например, папка недоступна) — помечаем элемент
+            // ошибкой, чтобы не зациклиться, и переходим к следующему.
+            if let Some(q) = self.queue.iter_mut().find(|q| q.id == item.id) {
+                if q.status == QueueStatus::Pending {
+                    q.status = QueueStatus::Error;
+                    q.message = self.status.clone();
+                }
             }
         }
     }
@@ -591,13 +845,16 @@ impl App {
         }
     }
 
-    fn complete_download(&mut self, state: DownloadState, code: i32) {
+    fn complete_download(&mut self, state: DownloadState, code: i32, queue_item: Option<u64>) {
+        let q_result: Option<(QueueStatus, String)>;
         if state.cancelled {
             self.percent = 0.0;
             self.set_status("Скачивание отменено.", StatusKind::Warn);
             self.add_log("— Скачивание отменено.");
+            q_result = Some((QueueStatus::Cancelled, "Отменено".into()));
         } else if code == 0 {
             self.percent = 1.0;
+            q_result = Some((QueueStatus::Done, "Готово".into()));
             if !state.last_file.is_empty() {
                 let full = state.folder.join(&state.last_file);
                 let full_s = full.to_string_lossy().into_owned();
@@ -621,6 +878,7 @@ impl App {
                 format!("yt-dlp завершился с кодом {code}")
             };
             let friendly = friendly_error(&msg);
+            q_result = Some((QueueStatus::Error, friendly.clone()));
             if !state.last_file.is_empty() {
                 self.set_status(format!("Завершено с ошибками: {friendly}"), StatusKind::Warn);
                 self.add_log(format!("Завершено с ошибками: {msg}"));
@@ -630,28 +888,56 @@ impl App {
                 self.status_tip = Some(msg);
             }
         }
-        if let Some(rf) = &self.result_file {
-            write_test_result(
-                rf,
-                code,
-                &self.status,
-                &state.error,
-                state.cancelled,
-                &self.last_output_file,
-                &self.log,
-            );
-            self.pending_close = true;
+
+        // Обновляем элемент очереди (если скачивание было запущено из неё)
+        if let (Some(qid), Some((qs, qm))) = (queue_item, q_result) {
+            if let Some(q) = self.queue.iter_mut().find(|q| q.id == qid) {
+                q.status = qs;
+                q.message = qm;
+                match qs {
+                    QueueStatus::Done => {
+                        q.percent = 100.0;
+                        q.output_file = self.last_output_file.clone();
+                        if (q.title.is_empty() || q.title == q.url) && !state.last_file.is_empty() {
+                            q.title = state
+                                .last_file
+                                .rsplit_once('.')
+                                .map(|(a, _)| a.to_string())
+                                .unwrap_or_else(|| state.last_file.clone());
+                        }
+                    }
+                    _ => q.percent = 0.0,
+                }
+            }
+        }
+
+        // В тестовом режиме итог пишем, когда очередь полностью отработана.
+        if self.result_file.is_some() && !self.queue_has_active() {
+            if let Some(rf) = &self.result_file {
+                write_test_result(
+                    rf,
+                    code,
+                    &self.status,
+                    &state.error,
+                    state.cancelled,
+                    &self.last_output_file,
+                    &self.log,
+                );
+                self.pending_close = true;
+            }
         }
     }
 
     fn kill_current_job(&mut self) {
+        if let Some(ij) = self.info_job.take() {
+            kill_tree(ij.pid);
+        }
         if let Some(job) = self.job.take() {
             match job {
                 Job::Deps { cancel, pid_slot, .. } => {
                     cancel.store(true, Ordering::SeqCst);
                     kill_tree(pid_slot.load(Ordering::SeqCst));
                 }
-                Job::Info { pid, .. } => kill_tree(pid),
                 Job::Download { pid, .. } => kill_tree(pid),
             }
         }
@@ -665,39 +951,43 @@ impl App {
             let Ok(ev) = self.rx.try_recv() else { break };
             match ev {
                 Event::Line { job, err, text } => {
-                    let Some(j) = self.job.as_mut() else { continue };
-                    if j.id() != job {
-                        continue;
+                    if let Some(j) = self.job.as_mut() {
+                        if j.id() == job {
+                            if let Job::Download { state, .. } = j {
+                                if err {
+                                    state.handle_stderr(&text, &mut self.log);
+                                } else {
+                                    state.handle_stdout(&text, &mut self.log);
+                                }
+                            }
+                            continue;
+                        }
                     }
-                    match j {
-                        Job::Info { json, error, .. } => {
+                    if let Some(ij) = self.info_job.as_mut() {
+                        if ij.id == job {
                             if err {
                                 if text.contains("ERROR:") {
-                                    *error = text.trim().to_string();
+                                    ij.error = text.trim().to_string();
                                 }
                             } else if text.starts_with('{') {
-                                *json = text;
+                                ij.json = text;
                             }
                         }
-                        Job::Download { state, .. } => {
-                            if err {
-                                state.handle_stderr(&text, &mut self.log);
-                            } else {
-                                state.handle_stdout(&text, &mut self.log);
-                            }
-                        }
-                        Job::Deps { .. } => {}
                     }
                 }
                 Event::Exit { job, code } => {
-                    if self.job.as_ref().map(|j| j.id()) != Some(job) {
+                    if self.job.as_ref().map(|j| j.id()) == Some(job) {
+                        if let Some(j) = self.job.take() {
+                            if let Job::Download { state, queue_item, .. } = j {
+                                self.complete_download(state, code, queue_item);
+                            }
+                        }
                         continue;
                     }
-                    let Some(j) = self.job.take() else { continue };
-                    match j {
-                        Job::Info { json, error, .. } => self.complete_info(ctx, code, json, error),
-                        Job::Download { state, .. } => self.complete_download(state, code),
-                        Job::Deps { .. } => {}
+                    if self.info_job.as_ref().map(|ij| ij.id) == Some(job) {
+                        if let Some(ij) = self.info_job.take() {
+                            self.complete_info(ctx, code, ij.json, ij.error, ij.key);
+                        }
                     }
                 }
                 Event::Thumb { url, data } => {
@@ -775,11 +1065,15 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Таймаут проверки ссылки
-        let timed_out = matches!(&self.job, Some(Job::Info { started, .. }) if started.elapsed() > Duration::from_secs(45));
+        let timed_out = self
+            .info_job
+            .as_ref()
+            .map(|ij| ij.started.elapsed() > Duration::from_secs(45))
+            .unwrap_or(false);
         if timed_out {
-            if let Some(Job::Info { pid, error, .. }) = &mut self.job {
-                *error = "Превышено время ожидания ответа от YouTube".into();
-                kill_tree(*pid);
+            if let Some(ij) = &mut self.info_job {
+                ij.error = "Превышено время ожидания ответа от YouTube".into();
+                kill_tree(ij.pid);
             }
         }
     }
@@ -797,14 +1091,13 @@ impl App {
     }
 
     fn process_auto(&mut self) {
-        if self.job.is_none() && self.deps_ready {
+        // Автопроверка ссылки (не зависит от того, идёт ли скачивание)
+        if self.deps_ready && !self.pending_auto_download {
             if let Some(t) = self.url_dirty_at {
                 if t.elapsed() >= Duration::from_millis(650) {
                     self.url_dirty_at = None;
                     if extract_url(&self.url).is_some() {
-                        if !self.pending_auto_download {
-                            self.start_info_fetch();
-                        }
+                        self.start_info_fetch();
                     } else {
                         self.clear_info();
                     }
@@ -815,10 +1108,13 @@ impl App {
                 self.clear_info();
             }
         }
+        // Отложенный запуск скачивания (после установки компонентов)
         if self.job.is_none() && self.deps_ready && self.pending_auto_download {
             self.pending_auto_download = false;
             self.start_download();
         }
+        // Следующий элемент очереди
+        self.process_queue();
     }
 
     // ------------------------------------------------------------------ отрисовка
@@ -1154,18 +1450,24 @@ impl App {
             Vec2::new(ui.available_width(), 46.0),
             Layout::left_to_right(Align::Center),
             |ui| {
-                if accent_button(ui, "Скачать", self.can_download(), 200.0, 46.0, 16.5, BtnIcon::Download)
+                if accent_button(ui, "Скачать", self.can_download(), 176.0, 46.0, 16.0, BtnIcon::Download)
                     .clicked()
                 {
                     self.start_download();
                 }
                 ui.add_space(4.0);
-                if glass_button(ui, "Отмена", self.can_cancel(), 122.0, 46.0, 14.5, BtnIcon::Close)
+                if glass_button(ui, "В очередь", self.can_enqueue(), 162.0, 46.0, 14.5, BtnIcon::Plus)
+                    .clicked()
+                {
+                    self.enqueue_current();
+                }
+                ui.add_space(4.0);
+                if glass_button(ui, "Отмена", self.can_cancel(), 112.0, 46.0, 14.5, BtnIcon::Close)
                     .clicked()
                 {
                     self.request_cancel();
                 }
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 let (st, kind, tip) = self.status_view();
                 let color = match kind {
                     StatusKind::Normal => TEXT,
@@ -1221,6 +1523,10 @@ impl App {
         // ---- Прогресс ----
         paint_progress(ui, self.progress_fraction(), self.is_marquee(), time);
 
+        // ---- Очередь скачивания ----
+        ui.add_space(10.0);
+        self.draw_queue(ui, time);
+
         // ---- Журнал ----
         ui.add_space(10.0);
         glass_area(ui, 174.0, 20, Margin::symmetric(12, 10), |ui| {
@@ -1251,6 +1557,211 @@ impl App {
 
         if retry_clicked {
             self.retry_info();
+        }
+    }
+
+    /// Панель очереди: список добавленных видео с прогрессом и управлением.
+    fn draw_queue(&mut self, ui: &mut egui::Ui, time: f32) {
+        // Живой прогресс активного элемента очереди
+        let live = match &self.job {
+            Some(Job::Download {
+                state,
+                queue_item: Some(qid),
+                ..
+            }) => Some((*qid, state.percent, state.cancelled)),
+            _ => None,
+        };
+        let rows: Vec<QueueRow> = self
+            .queue
+            .iter()
+            .map(|q| {
+                let mine = live.filter(|(qid, _, _)| *qid == q.id);
+                QueueRow {
+                    id: q.id,
+                    title: if q.title.is_empty() {
+                        q.url.clone()
+                    } else {
+                        q.title.clone()
+                    },
+                    url: q.url.clone(),
+                    qlabel: queue_quality_label(q.quality),
+                    status: if mine.is_some() {
+                        QueueStatus::Running
+                    } else if q.status == QueueStatus::Running {
+                        // защита от рассинхрона: «Running» без активной задачи = ожидает
+                        QueueStatus::Pending
+                    } else {
+                        q.status
+                    },
+                    percent: mine.map(|(_, p, _)| p).unwrap_or(q.percent),
+                    message: q.message.clone(),
+                    output: q.output_file.clone(),
+                    running: mine.is_some(),
+                    cancelled_now: mine.map(|(_, _, c)| c).unwrap_or(false),
+                }
+            })
+            .collect();
+        let total = rows.len();
+        let finished = rows
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    QueueStatus::Done | QueueStatus::Error | QueueStatus::Cancelled
+                )
+            })
+            .count();
+        let pending = rows.iter().filter(|r| r.status == QueueStatus::Pending).count();
+        let mut remove_id: Option<u64> = None;
+        let mut clear_finished = false;
+
+        glass_area(ui, 138.0, 20, Margin::symmetric(12, 9), |ui| {
+            // Заголовок очереди
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 22.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new("Очередь")
+                            .font(font_bold(14.0))
+                            .color(Color32::WHITE),
+                    );
+                    if total > 0 {
+                        ui.add_space(2.0);
+                        let mut info = format!("готово {finished} из {total}");
+                        if pending > 0 {
+                            info.push_str(&format!("  •  ожидает {pending}"));
+                        }
+                        ui.label(RichText::new(info).font(font_regular(12.0)).color(MUTED));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if finished > 0 {
+                            let l = ui.add(egui::Link::new(
+                                RichText::new("Очистить завершённые")
+                                    .font(font_regular(11.5))
+                                    .color(MUTED),
+                            ));
+                            if l.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if l.clicked() {
+                                clear_finished = true;
+                            }
+                        }
+                    });
+                },
+            );
+            ui.add_space(6.0);
+            let list_h = ui.available_height();
+            egui::ScrollArea::vertical()
+                .id_salt("queue")
+                .max_height(list_h)
+                .min_scrolled_height(list_h)
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if rows.is_empty() {
+                        ui.add_space(18.0);
+                        ui.add(Label::new(
+                            RichText::new("Очередь пуста — вставьте ссылку и нажмите «В очередь»")
+                                .font(font_regular(12.5))
+                                .color(rgba(255, 255, 255, 100)),
+                        ));
+                        return;
+                    }
+                    for (i, r) in rows.iter().enumerate() {
+                        if i > 0 {
+                            ui.add_space(4.0);
+                        }
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), 28.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                paint_queue_indicator(
+                                    ui,
+                                    r.status,
+                                    r.percent as f32,
+                                    r.cancelled_now,
+                                    time,
+                                );
+                                ui.add_space(6.0);
+                                let right_w = 92.0;
+                                let title_w = (ui.available_width() - right_w).max(100.0);
+                                let title_color = match r.status {
+                                    QueueStatus::Pending => rgba(236, 232, 250, 215),
+                                    QueueStatus::Running => Color32::WHITE,
+                                    QueueStatus::Done => rgba(236, 242, 255, 235),
+                                    QueueStatus::Error => Color32::from_rgb(255, 186, 198),
+                                    QueueStatus::Cancelled => rgba(232, 226, 248, 165),
+                                };
+                                let mut tip = format!("{}\n{}", r.title, r.url);
+                                if !r.message.is_empty() {
+                                    tip.push('\n');
+                                    tip.push_str(&r.message);
+                                }
+                                if !r.output.is_empty() {
+                                    tip.push('\n');
+                                    tip.push_str(&r.output);
+                                }
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(title_w, 28.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        let resp = ui.add(
+                                            Label::new(
+                                                RichText::new(r.title.as_str())
+                                                    .font(font_regular(13.2))
+                                                    .color(title_color),
+                                            )
+                                            .truncate(),
+                                        );
+                                        resp.on_hover_text(tip);
+                                    },
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if r.status == QueueStatus::Running {
+                                        ui.add_space(22.0);
+                                    } else if mini_close_button(ui, 20.0).clicked() {
+                                        remove_id = Some(r.id);
+                                    }
+                                    ui.add_space(6.0);
+                                    if r.running {
+                                        let txt = if r.cancelled_now {
+                                            "отмена…".to_string()
+                                        } else {
+                                            format!("{}%", fmt_f(r.percent, 0))
+                                        };
+                                        ui.add(Label::new(
+                                            RichText::new(txt).font(font_regular(12.0)).color(
+                                                if r.cancelled_now {
+                                                    STATUS_WARN
+                                                } else {
+                                                    Color32::from_rgb(204, 216, 255)
+                                                },
+                                            ),
+                                        ));
+                                    } else {
+                                        ui.add(Label::new(
+                                            RichText::new(r.qlabel)
+                                                .font(font_regular(12.0))
+                                                .color(MUTED),
+                                        ));
+                                    }
+                                });
+                            },
+                        );
+                    }
+                });
+        });
+
+        if let Some(id) = remove_id {
+            self.queue
+                .retain(|q| q.id != id || q.status == QueueStatus::Running);
+        }
+        if clear_finished {
+            self.queue
+                .retain(|q| matches!(q.status, QueueStatus::Pending | QueueStatus::Running));
         }
     }
 
@@ -1732,6 +2243,7 @@ enum BtnIcon {
     Close,
     Folder,
     OpenExternal,
+    Plus,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2187,7 +2699,139 @@ fn draw_btn_icon(painter: &egui::Painter, icon: BtnIcon, c: Pos2, color: Color32
                 s,
             ));
         }
+        BtnIcon::Plus => {
+            painter.line_segment([pos2(c.x - 5.2, c.y), pos2(c.x + 5.2, c.y)], s);
+            painter.line_segment([pos2(c.x, c.y - 5.2), pos2(c.x, c.y + 5.2)], s);
+        }
     }
+}
+
+/// Строка очереди для отрисовки (снимок данных элемента + живой прогресс).
+struct QueueRow {
+    id: u64,
+    title: String,
+    url: String,
+    qlabel: &'static str,
+    status: QueueStatus,
+    percent: f64,
+    message: String,
+    output: String,
+    running: bool,
+    cancelled_now: bool,
+}
+
+/// Круговой индикатор состояния элемента очереди.
+fn paint_queue_indicator(
+    ui: &mut egui::Ui,
+    status: QueueStatus,
+    percent: f32,
+    cancelled_now: bool,
+    time: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    let c = rect.center();
+    match status {
+        QueueStatus::Pending => {
+            let col = rgba(222, 216, 250, 165);
+            p.circle_stroke(c, 5.6, Stroke::new(1.6, col));
+            p.circle_filled(c, 1.9, col);
+        }
+        QueueStatus::Running => {
+            let col = if cancelled_now {
+                STATUS_WARN
+            } else {
+                Color32::from_rgb(160, 186, 255)
+            };
+            let glow = if cancelled_now {
+                0.0
+            } else {
+                0.5 + 0.5 * (time * 4.2).sin()
+            };
+            p.add(
+                Shadow {
+                    offset: [0, 0],
+                    blur: 8,
+                    spread: 0,
+                    color: rgba(col.r(), col.g(), col.b(), (110.0 + 80.0 * glow) as u8),
+                }
+                .as_shape(
+                    Rect::from_center_size(c, Vec2::splat(12.0)),
+                    CornerRadius::same(6),
+                ),
+            );
+            p.circle_stroke(c, 6.0, Stroke::new(2.0, rgba(255, 255, 255, 46)));
+            let start = -std::f32::consts::FRAC_PI_2;
+            let frac = if cancelled_now {
+                0.25
+            } else {
+                (percent / 100.0).clamp(0.0, 1.0)
+            };
+            if frac > 0.02 {
+                let n = ((frac * 28.0).ceil() as usize).max(2);
+                let pts: Vec<Pos2> = (0..=n)
+                    .map(|i| {
+                        let a = start + std::f32::consts::TAU * frac * i as f32 / n as f32;
+                        pos2(c.x + 6.0 * a.cos(), c.y + 6.0 * a.sin())
+                    })
+                    .collect();
+                p.add(egui::Shape::line(pts, Stroke::new(2.0, col)));
+            }
+            p.circle_filled(c, 2.2, col);
+        }
+        QueueStatus::Done => {
+            p.circle_filled(c, 7.0, Color32::from_rgb(62, 196, 128));
+            let s = Stroke::new(1.7, Color32::WHITE);
+            p.add(egui::Shape::line(
+                vec![
+                    pos2(c.x - 3.2, c.y + 0.2),
+                    pos2(c.x - 0.8, c.y + 2.6),
+                    pos2(c.x + 3.4, c.y - 1.8),
+                ],
+                s,
+            ));
+        }
+        QueueStatus::Error => {
+            p.circle_filled(c, 7.0, Color32::from_rgb(226, 74, 96));
+            let s = Stroke::new(1.7, Color32::WHITE);
+            p.line_segment([pos2(c.x, c.y - 3.4), pos2(c.x, c.y + 0.5)], s);
+            p.circle_filled(pos2(c.x, c.y + 3.0), 1.0, Color32::WHITE);
+        }
+        QueueStatus::Cancelled => {
+            let col = Color32::from_rgb(238, 180, 90);
+            p.circle_stroke(c, 6.2, Stroke::new(1.6, col));
+            p.line_segment([pos2(c.x - 3.0, c.y), pos2(c.x + 3.0, c.y)], Stroke::new(1.7, col));
+        }
+    }
+}
+
+/// Маленькая круглая кнопка «×» для удаления элемента из очереди.
+fn mini_close_button(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let id = ui.scope_id().with(("queue_rm", rect.min.x.to_bits(), rect.min.y.to_bits()));
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = resp.hovered();
+    let p = ui.painter_at(rect);
+    let c = rect.center();
+    if hovered {
+        p.circle_filled(c, size * 0.5, Color32::from_rgb(150, 52, 76));
+        p.circle_stroke(
+            c,
+            size * 0.5 - 0.5,
+            Stroke::new(1.0, rgba(255, 190, 200, 170)),
+        );
+    }
+    let col = if hovered {
+        Color32::from_rgb(255, 205, 212)
+    } else {
+        rgba(226, 220, 248, 170)
+    };
+    let d = size * 0.19;
+    let s = Stroke::new(1.6, col);
+    p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], s);
+    p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], s);
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("Убрать из очереди")
 }
 
 fn paint_status_dot(ui: &mut egui::Ui, color: Color32, pulse: f32) {

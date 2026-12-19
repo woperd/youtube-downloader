@@ -745,8 +745,20 @@ impl DownloadState {
         if self.item_count > 1 {
             let idx = if self.item_index > 0 { self.item_index } else { 1 };
             parts.push(format!("Видео {idx} из {}", self.item_count));
-        }
-        if self.post {
+            if self.post {
+                parts.push(self.phase.clone());
+            } else if self.has_progress {
+                parts.push(format!("{}%", fmt_f(self.percent, 1)));
+                if self.speed > 0.0 {
+                    parts.push(format!("{}/с", format_bytes(self.speed)));
+                }
+                if self.eta > 0.0 {
+                    parts.push(format!("осталось {}", format_duration(self.eta)));
+                }
+            } else {
+                parts.push(self.phase.clone());
+            }
+        } else if self.post {
             parts.push(self.phase.clone());
         } else if self.has_progress {
             parts.push(format!("Скачивание… {}%", fmt_f(self.percent, 1)));
@@ -759,7 +771,7 @@ impl DownloadState {
         } else {
             parts.push(self.phase.clone());
         }
-        parts.join("  •  ")
+        parts.join(" • ")
     }
 
     pub fn handle_stdout(&mut self, line: &str, log: &mut Vec<String>) {
