@@ -525,6 +525,12 @@ pub fn friendly_error(msg: &str) -> String {
     if has("http error 429") || has("too many requests") {
         return "YouTube временно ограничил запросы (429). Попробуйте через несколько минут.".into();
     }
+    if has("http error 503") || has("service unavailable") {
+        return "YouTube временно недоступен (ошибка 503). Подождите пару минут и нажмите «Скачать» ещё раз.".into();
+    }
+    if has("timed out") || has("giving up after") || has("connection reset") || has("connection aborted") {
+        return "Соединение с YouTube прервалось во время загрузки. Попробуйте ещё раз.".into();
+    }
     if has("unable to download video subtitles") {
         return "Не удалось скачать субтитры. Попробуйте без субтитров.".into();
     }

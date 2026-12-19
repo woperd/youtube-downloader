@@ -878,6 +878,8 @@ impl App {
                 format!("yt-dlp завершился с кодом {code}")
             };
             let friendly = friendly_error(&msg);
+            // Сбрасываем полосу прогресса, чтобы она не выглядела «зависшей» на месте ошибки
+            self.percent = 0.0;
             q_result = Some((QueueStatus::Error, friendly.clone()));
             if !state.last_file.is_empty() {
                 self.set_status(format!("Завершено с ошибками: {friendly}"), StatusKind::Warn);
