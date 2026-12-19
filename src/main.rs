@@ -391,6 +391,40 @@ impl UiTheme {
                 hsv(h2, 0.30, 0.84),
             ];
             thumb_fg = rgba(text.r(), text.g(), text.b(), 205);
+        } else if p.kind == ThemeKind::Black {
+            // Чёрно-белая тёмная тема: все элементы строго в нейтральных серых тонах,
+            // без синих/фиолетовых оттенков (диалоги, кнопки, поля, текст).
+            text = Color32::from_rgb(242, 242, 246);
+            muted = Color32::from_rgb(166, 166, 178);
+            heading = Color32::WHITE;
+            hint = rgba(118, 118, 130, 140);
+            log_text = Color32::from_rgb(208, 208, 216);
+            solid_card = Color32::from_rgb(22, 22, 26);
+            solid_card_border = Color32::from_rgb(64, 64, 74);
+            solid_input = Color32::from_rgb(13, 13, 17);
+            solid_input_border = Color32::from_rgb(58, 58, 68);
+            solid_btn = Color32::from_rgb(34, 34, 40);
+            solid_btn_hover = Color32::from_rgb(50, 50, 58);
+            solid_btn_down = Color32::from_rgb(26, 26, 32);
+            solid_track = Color32::from_rgb(24, 24, 30);
+            solid_disabled = Color32::from_rgb(20, 20, 24);
+            modal_bg = if glass {
+                rgba(22, 22, 26, 250)
+            } else {
+                rgba(14, 14, 18, 255)
+            };
+            modal_stroke = if glass {
+                rgba(255, 255, 255, 70)
+            } else {
+                Color32::from_rgb(74, 74, 86)
+            };
+            thumb_bg = [
+                Color32::from_rgb(48, 48, 58),
+                Color32::from_rgb(38, 38, 46),
+                Color32::from_rgb(28, 28, 34),
+                Color32::from_rgb(40, 40, 50),
+            ];
+            thumb_fg = rgba(255, 255, 255, 225);
         } else {
             text = TEXT;
             muted = MUTED;
@@ -2137,7 +2171,7 @@ impl App {
                     StatusKind::Warn => STATUS_WARN,
                     StatusKind::Normal => {
                         if downloading {
-                            Color32::from_rgb(150, 168, 255)
+                            lighten(th.c_primary, 0.15)
                         } else {
                             th.soft_text(200)
                         }
@@ -2259,7 +2293,7 @@ impl App {
                 ui.label(
                     RichText::new("Первый запуск")
                         .font(font_bold(18.0))
-                        .color(Color32::WHITE),
+                        .color(th.heading),
                 );
                 ui.add_space(6.0);
                 ui.label(
@@ -2501,7 +2535,7 @@ impl App {
                                                 if r.cancelled_now {
                                                     STATUS_WARN
                                                 } else {
-                                                    if th.light { th.c_primary } else { Color32::from_rgb(204, 216, 255) }
+                                                    if th.light { th.c_primary } else { lighten(th.c_primary, 0.25) }
                                                 },
                                             ),
                                         ));
@@ -2789,7 +2823,7 @@ impl App {
                 ui.label(
                     RichText::new("Идёт скачивание")
                         .font(font_bold(18.0))
-                        .color(Color32::WHITE),
+                        .color(th.heading),
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -3581,7 +3615,7 @@ fn paint_glass(painter: &egui::Painter, rect: Rect, radius: u8, th: &UiTheme) {
         rgba(255, 255, 255, 34),
         rgba(255, 255, 255, 8),
         rgba(255, 255, 255, 10),
-        rgba(160, 190, 255, 0),
+        th.glow(0),
     );
     // Тонкая светлая окантовка
     painter.rect_stroke(
@@ -3789,14 +3823,14 @@ fn pill_button(
                 rgba(255, 255, 255, 50),
                 rgba(255, 255, 255, 24),
                 rgba(255, 255, 255, 38),
-                rgba(170, 195, 255, 16),
+                th.glow(24),
             )
         } else {
             (
                 rgba(255, 255, 255, 32),
                 rgba(255, 255, 255, 12),
                 rgba(255, 255, 255, 22),
-                rgba(160, 190, 255, 8),
+                th.glow(10),
             )
         };
         gradient_round_rect(painter, rect, rad, tl, tr, bl, br);
@@ -4189,14 +4223,14 @@ fn toggle_chip(
                 rgba(255, 255, 255, 46),
                 rgba(255, 255, 255, 22),
                 rgba(255, 255, 255, 34),
-                rgba(170, 195, 255, 14),
+                th.glow(22),
             )
         } else {
             (
                 rgba(255, 255, 255, 26),
                 rgba(255, 255, 255, 10),
                 rgba(255, 255, 255, 18),
-                rgba(160, 190, 255, 6),
+                th.glow(8),
             )
         };
         gradient_round_rect(p, rect, rad, tl, tr, bl, br);
@@ -4265,7 +4299,7 @@ fn toggle_chip(
     let text_col = if !enabled {
         th.soft_text(95)
     } else if active || !th.light {
-        Color32::from_rgb(246, 243, 255)
+        th.heading
     } else {
         th.text
     };
@@ -4394,7 +4428,7 @@ fn paint_queue_indicator(
             } else if th.light {
                 th.c_primary
             } else {
-                Color32::from_rgb(160, 186, 255)
+                th.c_sky
             };
             let glow = if cancelled_now {
                 0.0
@@ -4536,7 +4570,7 @@ fn theme_swatch_button(ui: &mut egui::Ui, idx: usize, selected: bool, th: &UiThe
             150
         };
         p.rect_filled(rect, cr, rgba(255, 255, 255, a));
-        let sc = sw_primary(idx);
+        let sc = sw.c_primary;
         p.rect_stroke(
             rect,
             cr,
@@ -4567,7 +4601,7 @@ fn theme_swatch_button(ui: &mut egui::Ui, idx: usize, selected: bool, th: &UiThe
             Stroke::new(
                 if selected { 1.8 } else { 1.0 },
                 if selected {
-                    lighten(sw_primary(idx), 0.25)
+                    lighten(sw.c_primary, 0.25)
                 } else if hovered {
                     lighten(sw.solid_input_border, 0.2)
                 } else {
@@ -4589,27 +4623,19 @@ fn theme_swatch_button(ui: &mut egui::Ui, idx: usize, selected: bool, th: &UiThe
         Stroke::new(1.0, rgba(255, 255, 255, 120)),
         StrokeKind::Inside,
     );
-    // Название темы
-    let text_col = if th.light {
-        if preset.kind == ThemeKind::White {
-            // подпись «Белый» — на светлой плашке используем тёмный текст
-            th.text
-        } else {
-            th.text
-        }
-    } else {
-        Color32::from_rgb(246, 243, 255)
-    };
+    // Название темы: в стеклянном режиме плашки прозрачные (цвет текста — от текущей
+    // темы), а без стекла у каждой плашки свой плотный фон, поэтому текст — от неё самой.
+    let text_col = if th.glass { th.text } else { sw.text };
     let galley = p.layout_no_wrap(preset.name.to_string(), font_regular(13.5), text_col);
     p.galley(
         pos2(sw_rect.right() + 9.0, rect.center().y - galley.size().y / 2.0).round(),
         galley,
         text_col,
     );
-    // Галочка у выбранной темы
+    // Галочка у выбранной темы (цвет — акцент самой темы, без чужих оттенков)
     if selected {
         let c = pos2(rect.right() - 17.0, rect.center().y);
-        p.circle_filled(c, 8.0, sw_primary(idx));
+        p.circle_filled(c, 8.0, if preset.kind == ThemeKind::Black { sw.acc[1] } else { sw.c_primary });
         p.add(egui::Shape::line(
             vec![
                 pos2(c.x - 3.3, c.y + 0.2),
@@ -4620,11 +4646,6 @@ fn theme_swatch_button(ui: &mut egui::Ui, idx: usize, selected: bool, th: &UiThe
         ));
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-fn sw_primary(idx: usize) -> Color32 {
-    let p = THEME_PRESETS[idx.min(THEME_PRESETS.len() - 1)];
-    hsv(p.h1, 0.63, 1.0)
 }
 
 fn paint_status_dot(ui: &mut egui::Ui, color: Color32, pulse: f32) {
