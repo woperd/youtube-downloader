@@ -1,0 +1,19 @@
+[package]
+name = "youtube-downloader"
+version = "1.0.0"
+edition = "2021"
+description = "Программа для скачивания видео с YouTube на ПК: Rust + egui, дизайн «жидкое стекло», под капотом yt-dlp и FFmpeg"
+license = "MIT"
+readme = "README.md"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+arboard = { version = "3", default-features = false }
+rfd = { version = "0.18", default-features = false }
+
+[profile.release]
+opt-level = 2
+strip = true

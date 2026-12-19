@@ -1,0 +1,17 @@
+# Сборка Rust
+/target/
+
+# Скачанные компоненты (yt-dlp, FFmpeg, Deno) — ставятся автоматически при первом запуске
+/bin/
+
+# Готовые исполняемые файлы (распространяются через GitHub Releases / артефакты CI)
+*.exe
+*.pdb
+*.dll
+
+# Разное
+*.log
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
