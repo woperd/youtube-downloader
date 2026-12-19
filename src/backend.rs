@@ -231,6 +231,17 @@ pub struct Settings {
     pub quality: usize,
     pub playlist: bool,
     pub subtitles: bool,
+    /// Выбранная цветовая тема (индекс в списке тем)
+    pub theme: usize,
+    /// Анимированный (переливающийся) фон
+    pub animate_bg: bool,
+    /// Стеклянные (полупрозрачные) панели
+    pub glass: bool,
+    /// Стиль градиента фона (0 — Аврора, 1 — Линейный, 2 — Радиальный, 3 — Волны)
+    pub gradient: usize,
+    /// Анимация фона (0 — Статичный, 1 — Переливание, 2 — Волны, 3 — Пульс, 4 — Частицы).
+    /// None — старый файл настроек без этого поля (берётся из animate_bg).
+    pub animation: Option<usize>,
 }
 
 impl Default for Settings {
@@ -240,6 +251,11 @@ impl Default for Settings {
             quality: 0,
             playlist: false,
             subtitles: false,
+            theme: 0,
+            animate_bg: true,
+            glass: true,
+            gradient: 0,
+            animation: None,
         }
     }
 }
@@ -248,11 +264,14 @@ impl Settings {
     pub fn load(path: &Path) -> Self {
         fs::read_to_string(path)
             .ok()
-            .and_then(|s| serde_json::from_str::<Settings>(&s).ok())
+            // На случай файла с BOM (например, отредактированного в Блокноте)
+            .and_then(|s| serde_json::from_str::<Settings>(s.trim_start_matches('\u{feff}')).ok())
             .map(|mut s| {
                 if s.folder.trim().is_empty() {
                     s.folder = default_folder();
                 }
+                // Старые файлы настроек могли не содержать новых полей — сработали
+                // значения по умолчанию (тема 0, анимация и стекло включены).
                 s
             })
             .unwrap_or_default()

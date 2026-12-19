@@ -41,6 +41,42 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+fn lighten(c: Color32, t: f32) -> Color32 {
+    lerp_color(c, Color32::WHITE, t)
+}
+fn darken(c: Color32, t: f32) -> Color32 {
+    lerp_color(c, Color32::BLACK, t)
+}
+
+/// HSV (тон 0..360, насыщенность 0..1, яркость 0..1) → Color32.
+fn hsv(h: f32, s: f32, v: f32) -> Color32 {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let hp = h / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    Color32::from_rgb(
+        ((r + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn hsv_a(h: f32, s: f32, v: f32, a: u8) -> Color32 {
+    let c = hsv(h, s, v);
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
 fn font_regular(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
@@ -49,6 +85,392 @@ fn font_bold(size: f32) -> FontId {
 }
 fn font_mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
+}
+
+// ---------------------------------------------------------------------------
+//  Цветовые темы и настройки оформления
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThemeKind {
+    /// Цветная тема (оттенки задаются тонами h1/h2/h3)
+    Hue,
+    /// Чёрно-белая тёмная тема
+    Black,
+    /// Светлая (белая) тема
+    White,
+}
+
+#[derive(Clone, Copy)]
+struct ThemePreset {
+    name: &'static str,
+    kind: ThemeKind,
+    /// Основной тон (фон, кнопки, иконка)
+    h1: f32,
+    /// Второй тон (переливы фона, градиенты)
+    h2: f32,
+    /// Третий тон (акценты, блики)
+    h3: f32,
+}
+
+const THEME_PRESETS: &[ThemePreset] = &[
+    ThemePreset { name: "Фиолетовый", kind: ThemeKind::Hue, h1: 258.0, h2: 210.0, h3: 284.0 },
+    ThemePreset { name: "Синий", kind: ThemeKind::Hue, h1: 222.0, h2: 194.0, h3: 252.0 },
+    ThemePreset { name: "Киберпанк", kind: ThemeKind::Hue, h1: 276.0, h2: 186.0, h3: 318.0 },
+    ThemePreset { name: "Изумруд", kind: ThemeKind::Hue, h1: 152.0, h2: 174.0, h3: 104.0 },
+    ThemePreset { name: "Закат", kind: ThemeKind::Hue, h1: 14.0, h2: 330.0, h3: 38.0 },
+    ThemePreset { name: "Роза", kind: ThemeKind::Hue, h1: 326.0, h2: 278.0, h3: 350.0 },
+    ThemePreset { name: "Золото", kind: ThemeKind::Hue, h1: 42.0, h2: 20.0, h3: 66.0 },
+    ThemePreset { name: "Чёрный", kind: ThemeKind::Black, h1: 230.0, h2: 230.0, h3: 230.0 },
+    ThemePreset { name: "Белый", kind: ThemeKind::White, h1: 250.0, h2: 212.0, h3: 286.0 },
+];
+
+/// Стиль градиента фона (выбирается в настройках)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GradientStyle {
+    /// Многоцветная «аврора» с пятнами и лентами
+    Aurora,
+    /// Плавный линейный (диагональный) градиент
+    Linear,
+    /// Радиальный градиент от светящегося центра
+    Radial,
+    /// Волнообразные полосы-градиенты
+    Waves,
+}
+
+const GRADIENT_STYLES: &[(&str, GradientStyle)] = &[
+    ("Аврора", GradientStyle::Aurora),
+    ("Линейный", GradientStyle::Linear),
+    ("Радиальный", GradientStyle::Radial),
+    ("Волны", GradientStyle::Waves),
+];
+
+/// Анимация фона (выбирается в настройках)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnimStyle {
+    /// Статичный фон (без анимации)
+    Still,
+    /// Плавное переливание оттенков, лент и пятен
+    Flow,
+    /// Волнообразное движение пятен и лент
+    Waves,
+    /// Пульсирующее «дыхание» свечений
+    Pulse,
+    /// Множество мерцающих частиц
+    Sparkles,
+}
+
+const ANIM_STYLES: &[(&str, AnimStyle)] = &[
+    ("Статичный", AnimStyle::Still),
+    ("Переливание", AnimStyle::Flow),
+    ("Волны", AnimStyle::Waves),
+    ("Пульс", AnimStyle::Pulse),
+    ("Частицы", AnimStyle::Sparkles),
+];
+
+/// Все цвета оформления, вычисленные из выбранной темы, стиля градиента и анимации.
+#[derive(Clone)]
+struct UiTheme {
+    glass: bool,
+    /// Светлая тема (белый фон) — текст и панели тёмные/светлые соответственно
+    light: bool,
+    gradient: GradientStyle,
+    anim: AnimStyle,
+    // текст
+    text: Color32,
+    muted: Color32,
+    heading: Color32,
+    hint: Color32,
+    log_text: Color32,
+    // тёмные/светлые градиенты фона (TL, TR, BL, BR) для двух фаз «переливания»
+    bg_a: [Color32; 4],
+    bg_b: [Color32; 4],
+    // насыщенные оттенки: пятна фона, ленты, иконка
+    c_primary: Color32,
+    c_secondary: Color32,
+    c_sky: Color32,
+    c_tertiary: Color32,
+    // градиент акцентной кнопки/переключателей (обычный, hover, нажатый)
+    acc: [Color32; 4],
+    acc_hover: [Color32; 4],
+    acc_down: [Color32; 4],
+    // градиент полосы прогресса
+    prog: [Color32; 4],
+    // плотные цвета для режима «без стекла»
+    solid_card: Color32,
+    solid_card_border: Color32,
+    solid_input: Color32,
+    solid_input_border: Color32,
+    solid_btn: Color32,
+    solid_btn_hover: Color32,
+    solid_btn_down: Color32,
+    solid_track: Color32,
+    solid_disabled: Color32,
+    // фон диалоговых окон
+    modal_bg: Color32,
+    modal_stroke: Color32,
+    // градиент заглушки превью видео (пока нет миниатюры)
+    thumb_bg: [Color32; 4],
+    thumb_fg: Color32,
+    // цвет очистки окна (совпадает с самым тёмным углом фона)
+    clear: Color32,
+}
+
+impl UiTheme {
+    fn new(preset: usize, glass: bool, gradient: GradientStyle, anim: AnimStyle) -> Self {
+        let p = THEME_PRESETS[preset.min(THEME_PRESETS.len() - 1)];
+        let (h1, h2, h3) = (p.h1, p.h2, p.h3);
+        let light = p.kind == ThemeKind::White;
+
+        let (bg_a, bg_b, c_primary, c_secondary, c_sky, c_tertiary, acc, prog) = match p.kind {
+            ThemeKind::Hue => {
+                let bg_a = [
+                    hsv(h1, 0.72, 0.19),
+                    hsv(h1, 0.78, 0.62),
+                    hsv(h1, 0.80, 0.31),
+                    hsv(h1, 0.80, 0.50),
+                ];
+                let bg_b = [
+                    hsv(h2, 0.88, 0.22),
+                    hsv(h2, 0.86, 0.67),
+                    hsv(h2, 0.88, 0.42),
+                    hsv(h2, 0.85, 0.58),
+                ];
+                let c_primary = hsv(h1, 0.63, 1.0);
+                let c_secondary = hsv(h2, 0.78, 1.0);
+                let c_sky = hsv(h2 - 12.0, 0.68, 1.0);
+                let c_tertiary = hsv(h3, 0.66, 1.0);
+                let mid = h1 + (h2 - h1) * 0.45;
+                let acc = [
+                    hsv(h1, 0.50, 1.0),
+                    hsv(mid, 0.58, 1.0),
+                    hsv(h1, 0.66, 0.97),
+                    hsv(h2, 0.74, 1.0),
+                ];
+                let prog = [
+                    hsv(h1, 0.48, 1.0),
+                    hsv(h2, 0.72, 1.0),
+                    hsv(h1, 0.65, 0.98),
+                    hsv(h2, 0.78, 1.0),
+                ];
+                (bg_a, bg_b, c_primary, c_secondary, c_sky, c_tertiary, acc, prog)
+            }
+            ThemeKind::Black => {
+                // Чёрно-белая тёмная тема: глубокий чёрный фон, серебристые блики
+                let bg_a = [
+                    Color32::from_rgb(8, 8, 10),
+                    Color32::from_rgb(42, 42, 48),
+                    Color32::from_rgb(16, 16, 20),
+                    Color32::from_rgb(30, 30, 36),
+                ];
+                let bg_b = [
+                    Color32::from_rgb(2, 2, 4),
+                    Color32::from_rgb(24, 24, 30),
+                    Color32::from_rgb(8, 8, 12),
+                    Color32::from_rgb(18, 18, 24),
+                ];
+                let c_primary = Color32::from_rgb(196, 198, 208);
+                let c_secondary = Color32::from_rgb(128, 130, 144);
+                let c_sky = Color32::from_rgb(226, 228, 238);
+                let c_tertiary = Color32::from_rgb(158, 158, 170);
+                let acc = [
+                    Color32::from_rgb(126, 128, 142),
+                    Color32::from_rgb(102, 104, 118),
+                    Color32::from_rgb(90, 92, 106),
+                    Color32::from_rgb(68, 70, 84),
+                ];
+                let prog = [
+                    Color32::from_rgb(214, 216, 226),
+                    Color32::from_rgb(150, 152, 168),
+                    Color32::from_rgb(180, 182, 196),
+                    Color32::from_rgb(118, 120, 134),
+                ];
+                (bg_a, bg_b, c_primary, c_secondary, c_sky, c_tertiary, acc, prog)
+            }
+            ThemeKind::White => {
+                // Светлая (белая) тема: светлый фон, пастельные блики, тёмный текст
+                let bg_a = [
+                    Color32::from_rgb(244, 245, 250),
+                    hsv(h1, 0.16, 0.90),
+                    Color32::from_rgb(236, 238, 246),
+                    hsv(h1, 0.20, 0.86),
+                ];
+                let bg_b = [
+                    hsv(h2, 0.14, 0.95),
+                    hsv(h2, 0.24, 0.88),
+                    Color32::from_rgb(246, 247, 252),
+                    hsv(h2, 0.26, 0.90),
+                ];
+                let c_primary = hsv(h1, 0.58, 0.96);
+                let c_secondary = hsv(h2, 0.60, 0.94);
+                let c_sky = hsv(h2 - 10.0, 0.52, 0.97);
+                let c_tertiary = hsv(h3, 0.55, 0.95);
+                let mid = h1 + (h2 - h1) * 0.45;
+                let acc = [
+                    hsv(h1, 0.55, 0.96),
+                    hsv(mid, 0.60, 0.96),
+                    hsv(h1, 0.68, 0.90),
+                    hsv(h2, 0.72, 0.94),
+                ];
+                let prog = [
+                    hsv(h1, 0.52, 0.96),
+                    hsv(h2, 0.66, 0.95),
+                    hsv(h1, 0.66, 0.92),
+                    hsv(h2, 0.74, 0.96),
+                ];
+                (bg_a, bg_b, c_primary, c_secondary, c_sky, c_tertiary, acc, prog)
+            }
+        };
+        let acc_hover = [
+            lighten(acc[0], 0.20),
+            lighten(acc[1], 0.20),
+            lighten(acc[2], 0.16),
+            lighten(acc[3], 0.18),
+        ];
+        let acc_down = [
+            darken(acc[0], 0.16),
+            darken(acc[1], 0.16),
+            darken(acc[2], 0.16),
+            darken(acc[3], 0.16),
+        ];
+
+        let text;
+        let muted;
+        let heading;
+        let hint;
+        let log_text;
+        let solid_card;
+        let solid_card_border;
+        let solid_input;
+        let solid_input_border;
+        let solid_btn;
+        let solid_btn_hover;
+        let solid_btn_down;
+        let solid_track;
+        let solid_disabled;
+        let modal_bg;
+        let modal_stroke;
+        let thumb_bg;
+        let thumb_fg;
+        let clear = bg_a[0];
+
+        if p.kind == ThemeKind::White {
+            text = hsv(h1, 0.35, 0.15);
+            muted = hsv(h1, 0.24, 0.42);
+            heading = hsv(h1, 0.38, 0.13);
+            hint = Color32::from_rgba_unmultiplied(
+                hsv(h1, 0.25, 0.42).r(),
+                hsv(h1, 0.25, 0.42).g(),
+                hsv(h1, 0.25, 0.42).b(),
+                120,
+            );
+            log_text = hsv(h1, 0.30, 0.22);
+            solid_card = hsv(h1, 0.045, 0.985);
+            solid_card_border = hsv(h1, 0.14, 0.80);
+            solid_input = Color32::WHITE;
+            solid_input_border = hsv(h1, 0.16, 0.76);
+            solid_btn = hsv(h1, 0.10, 0.93);
+            solid_btn_hover = hsv(h1, 0.12, 0.87);
+            solid_btn_down = hsv(h1, 0.14, 0.80);
+            solid_track = hsv(h1, 0.10, 0.89);
+            solid_disabled = hsv(h1, 0.06, 0.94);
+            modal_bg = hsv_a(h1, 0.07, 0.985, 252);
+            modal_stroke = if glass {
+                rgba(255, 255, 255, 235)
+            } else {
+                hsv(h1, 0.18, 0.76)
+            };
+            thumb_bg = [
+                hsv(h1, 0.24, 0.92),
+                hsv(h2, 0.26, 0.88),
+                hsv(h1, 0.30, 0.86),
+                hsv(h2, 0.30, 0.84),
+            ];
+            thumb_fg = rgba(text.r(), text.g(), text.b(), 205);
+        } else {
+            text = TEXT;
+            muted = MUTED;
+            heading = Color32::WHITE;
+            hint = HINT;
+            log_text = LOG_TEXT;
+            solid_card = hsv(h1, 0.46, 0.22);
+            solid_card_border = hsv(h1, 0.36, 0.46);
+            solid_input = hsv(h1, 0.44, 0.16);
+            solid_input_border = hsv(h1, 0.34, 0.44);
+            solid_btn = hsv(h1, 0.38, 0.28);
+            solid_btn_hover = hsv(h1, 0.38, 0.36);
+            solid_btn_down = hsv(h1, 0.38, 0.22);
+            solid_track = hsv(h1, 0.40, 0.21);
+            solid_disabled = darken(hsv(h1, 0.38, 0.28), 0.45);
+            modal_bg = if glass {
+                hsv_a(h1, 0.58, 0.28, 252)
+            } else {
+                hsv_a(h1, 0.46, 0.20, 255)
+            };
+            modal_stroke = if glass {
+                rgba(255, 255, 255, 78)
+            } else {
+                hsv(h1, 0.32, 0.50)
+            };
+            thumb_bg = [
+                hsv(h1, 0.46, 0.34),
+                hsv(h2, 0.44, 0.30),
+                hsv(h1, 0.56, 0.22),
+                hsv(h2, 0.56, 0.30),
+            ];
+            thumb_fg = rgba(255, 255, 255, 225);
+        }
+
+        Self {
+            glass,
+            light,
+            gradient,
+            anim,
+            text,
+            muted,
+            heading,
+            hint,
+            log_text,
+            bg_a,
+            bg_b,
+            c_primary,
+            c_secondary,
+            c_sky,
+            c_tertiary,
+            acc,
+            acc_hover,
+            acc_down,
+            prog,
+            solid_card,
+            solid_card_border,
+            solid_input,
+            solid_input_border,
+            solid_btn,
+            solid_btn_hover,
+            solid_btn_down,
+            solid_track,
+            solid_disabled,
+            modal_bg,
+            modal_stroke,
+            thumb_bg,
+            thumb_fg,
+            clear,
+        }
+    }
+
+    fn animate(&self) -> bool {
+        self.anim != AnimStyle::Still
+    }
+
+    fn glow(&self, alpha: u8) -> Color32 {
+        let c = lerp_color(self.c_primary, self.c_secondary, 0.5);
+        rgba(c.r(), c.g(), c.b(), alpha)
+    }
+
+    /// Полупрозрачный вариант основного цвета текста (для подписей/иконок).
+    fn soft_text(&self, alpha: u8) -> Color32 {
+        rgba(self.text.r(), self.text.g(), self.text.b(), alpha)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -70,6 +492,12 @@ struct Cli {
     screenshot_delay_ms: Option<u64>,
     screenshot_exit: bool,
     queue_urls: Vec<String>,
+    theme: Option<usize>,
+    gradient: Option<usize>,
+    animation: Option<usize>,
+    no_animation: bool,
+    no_glass: bool,
+    open_settings: bool,
 }
 
 impl Cli {
@@ -102,6 +530,12 @@ impl Cli {
                         c.queue_urls.push(u);
                     }
                 }
+                "--theme" => c.theme = take(&mut i).and_then(|v| v.parse().ok()),
+                "--gradient" => c.gradient = take(&mut i).and_then(|v| v.parse().ok()),
+                "--animation" => c.animation = take(&mut i).and_then(|v| v.parse().ok()),
+                "--no-animation" => c.no_animation = true,
+                "--no-glass" => c.no_glass = true,
+                "--settings" => c.open_settings = true,
                 _ => {}
             }
             i += 1;
@@ -300,6 +734,16 @@ struct App {
     show_close_confirm: bool,
     /// Диалог подтверждения загрузки компонентов при первом запуске
     show_deps_confirm: bool,
+    /// Открыт диалог настроек оформления
+    show_settings: bool,
+    // Оформление
+    preset: usize,
+    gradient_idx: usize,
+    anim_idx: usize,
+    glass: bool,
+    theme: UiTheme,
+    logo_serial: u32,
+    icon_synced: bool,
     last_output_file: String,
 
     // Снимок окна для автотестов (--screenshot)
@@ -313,18 +757,46 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, paths: AppPaths) -> Self {
         let cli = Cli::parse();
-        setup_fonts(&cc.egui_ctx);
-        setup_style(&cc.egui_ctx);
-
-        // Иконка-логотип (одна и та же для окна и для шапки)
-        let logo_img =
-            egui::ColorImage::from_rgba_unmultiplied([128, 128], &render_logo_rgba(128));
-        let logo_tex = cc
-            .egui_ctx
-            .load_texture("logo", logo_img, egui::TextureOptions::LINEAR);
-
         let settings_path = appdata_dir().join("settings.json");
         let settings = Settings::load(&settings_path);
+
+        // Оформление: тема, анимация фона и стекло (параметры командной строки
+        // имеют приоритет над сохранёнными настройками — для тестов).
+        let preset = cli
+            .theme
+            .unwrap_or(settings.theme)
+            .min(THEME_PRESETS.len() - 1);
+        let glass = if cli.no_glass { false } else { settings.glass };
+        let gradient_idx = cli
+            .gradient
+            .unwrap_or(settings.gradient)
+            .min(GRADIENT_STYLES.len() - 1);
+        // Старые файлы настроек хранили только флаг animate_bg (без выбора анимации)
+        let anim_idx = if cli.no_animation {
+            0
+        } else {
+            cli.animation
+                .or(settings.animation)
+                .unwrap_or(if settings.animate_bg { 1 } else { 0 })
+                .min(ANIM_STYLES.len() - 1)
+        };
+        let theme = UiTheme::new(
+            preset,
+            glass,
+            GRADIENT_STYLES[gradient_idx].1,
+            ANIM_STYLES[anim_idx].1,
+        );
+
+        setup_fonts(&cc.egui_ctx);
+        setup_style(&cc.egui_ctx, &theme);
+
+        // Иконка-логотип (одна и та же для окна и для шапки), перекрашивается под тему
+        let logo_img =
+            egui::ColorImage::from_rgba_unmultiplied([128, 128], &render_logo_rgba(128, &theme));
+        let logo_tex = cc
+            .egui_ctx
+            .load_texture("logo_0", logo_img, egui::TextureOptions::LINEAR);
+
         let (tx, rx) = mpsc::channel();
 
         let quality = cli
@@ -374,6 +846,14 @@ impl App {
             allow_close: false,
             show_close_confirm: false,
             show_deps_confirm: false,
+            show_settings: cli.open_settings,
+            preset,
+            gradient_idx,
+            anim_idx,
+            glass,
+            theme,
+            logo_serial: 0,
+            icon_synced: false,
             last_output_file: String::new(),
             screenshot_at: cli.screenshot.as_ref().map(|_| {
                 Instant::now() + Duration::from_millis(cli.screenshot_delay_ms.unwrap_or(3000))
@@ -532,8 +1012,37 @@ impl App {
             quality: q_index,
             playlist: self.playlist,
             subtitles: self.subtitles && is_video,
+            theme: self.preset,
+            animate_bg: self.theme.animate(),
+            glass: self.glass,
+            gradient: self.gradient_idx,
+            animation: Some(self.anim_idx),
         };
         s.save(&self.settings_path);
+    }
+
+    /// Применяет изменившиеся настройки оформления: пересчитывает цвета,
+    /// стиль виджетов, перекрашивает иконку в шапке и иконку окна.
+    fn refresh_theme(&mut self, ctx: &egui::Context) {
+        self.theme = UiTheme::new(
+            self.preset,
+            self.glass,
+            GRADIENT_STYLES[self.gradient_idx.min(GRADIENT_STYLES.len() - 1)].1,
+            ANIM_STYLES[self.anim_idx.min(ANIM_STYLES.len() - 1)].1,
+        );
+        setup_style(ctx, &self.theme);
+        self.logo_serial += 1;
+        let img = egui::ColorImage::from_rgba_unmultiplied(
+            [128, 128],
+            &render_logo_rgba(128, &self.theme),
+        );
+        self.logo_tex = ctx.load_texture(
+            format!("logo_{}", self.logo_serial),
+            img,
+            egui::TextureOptions::LINEAR,
+        );
+        let icon = make_icon(&self.theme);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon))));
     }
 
     // ------------------------------------------------------------------ компоненты
@@ -1230,11 +1739,18 @@ impl App {
         let is_video_quality = qualities()[q_index].kind == QualityKind::Video;
         let mut retry_clicked = false;
         let time = ctx.input(|i| i.time) as f32;
+        let th = self.theme.clone();
+        let mut open_settings = false;
 
         let input_frame = || {
+            let (fill, stroke) = if th.glass {
+                (rgba(255, 255, 255, 13), rgba(255, 255, 255, 52))
+            } else {
+                (th.solid_input, th.solid_input_border)
+            };
             Frame::new()
-                .fill(rgba(255, 255, 255, 13))
-                .stroke(Stroke::new(1.0, rgba(255, 255, 255, 52)))
+                .fill(fill)
+                .stroke(Stroke::new(1.0, stroke))
                 .corner_radius(11)
                 .inner_margin(Margin::symmetric(10, 6))
         };
@@ -1244,23 +1760,28 @@ impl App {
             Vec2::new(ui.available_width(), 50.0),
             Layout::left_to_right(Align::Center),
             |ui| {
-                paint_logo(ui, &self.logo_tex, 46.0);
+                paint_logo(ui, &self.logo_tex, 46.0, &th);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.add_space(1.0);
                     ui.label(
                         RichText::new("Скачать видео с YouTube")
                             .font(font_bold(23.5))
-                            .color(Color32::WHITE),
+                            .color(th.heading),
                     );
                     ui.label(
                         RichText::new("Вставьте ссылку (Ctrl+V), выберите качество и нажмите «Скачать»")
                             .font(font_regular(12.5))
-                            .color(MUTED),
+                            .color(th.muted),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if refresh_button(ui, "Обновить yt-dlp", self.job.is_none()).clicked() {
+                    // Справа налево: сначала шестерёнка настроек, левее — «Обновить yt-dlp»
+                    if gear_button(ui, 34.0, true, &th).clicked() {
+                        open_settings = true;
+                    }
+                    ui.add_space(2.0);
+                    if refresh_button(ui, "Обновить yt-dlp", self.job.is_none(), &th).clicked() {
                         self.start_deps(true);
                     }
                 });
@@ -1269,12 +1790,12 @@ impl App {
         ui.add_space(10.0);
 
         // ---- Строка ссылки (стеклянная «пилюля») ----
-        glass_area(ui, 50.0, 25, Margin::symmetric(14, 7), |ui| {
+        glass_area(ui, &th, 50.0, 25, Margin::symmetric(14, 7), |ui| {
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), ui.available_height()),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    paint_search_icon(ui, 18.0, edit);
+                    paint_search_icon(ui, 18.0, edit, &th);
                     ui.add_space(2.0);
                     let btn_w = 118.0;
                     let te_w = (ui.available_width() - btn_w - 10.0).max(120.0);
@@ -1287,11 +1808,11 @@ impl App {
                         )
                         .desired_width(te_w)
                         .font(font_regular(15.5))
-                        .text_color(if edit { TEXT } else { rgba(232, 228, 250, 140) })
+                        .text_color(if edit { th.text } else { th.soft_text(140) })
                         .hint_text(
                             RichText::new("https://www.youtube.com/watch?v=...")
                                 .font(font_regular(15.0))
-                                .color(HINT),
+                                .color(th.hint),
                         );
                     let resp = ui.add_enabled(edit, te);
                     if self.focus_url_next {
@@ -1307,7 +1828,7 @@ impl App {
                     {
                         self.start_download();
                     }
-                    if glass_button(ui, "Вставить", edit, btn_w, 32.0, 13.5, BtnIcon::Clipboard)
+                    if glass_button(ui, "Вставить", edit, btn_w, 32.0, 13.5, BtnIcon::Clipboard, &th)
                         .clicked()
                     {
                         self.paste_from_clipboard();
@@ -1318,7 +1839,7 @@ impl App {
         ui.add_space(10.0);
 
         // ---- Карточка видео ----
-        glass_area(ui, 120.0, 20, Margin::symmetric(10, 10), |ui| {
+        glass_area(ui, &th, 120.0, 20, Margin::symmetric(10, 10), |ui| {
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), ui.available_height()),
                 Layout::left_to_right(Align::Center),
@@ -1335,10 +1856,10 @@ impl App {
                         &p,
                         rect,
                         13.0,
-                        Color32::from_rgb(40, 30, 78),
-                        Color32::from_rgb(26, 24, 66),
-                        Color32::from_rgb(24, 18, 52),
-                        Color32::from_rgb(20, 26, 64),
+                        th.thumb_bg[0],
+                        th.thumb_bg[1],
+                        th.thumb_bg[2],
+                        th.thumb_bg[3],
                     );
                     if let Some(tex) = &self.thumb_tex {
                         p.image(
@@ -1349,8 +1870,8 @@ impl App {
                         );
                     } else {
                         let c = rect.center();
-                        p.circle_filled(c, 21.0, rgba(255, 255, 255, 22));
-                        p.circle_stroke(c, 21.0, Stroke::new(1.2, rgba(255, 255, 255, 80)));
+                        p.circle_filled(c, 21.0, th.soft_text(22));
+                        p.circle_stroke(c, 21.0, Stroke::new(1.2, th.soft_text(88)));
                         let pts = vec![
                             Pos2::new(c.x - 6.0, c.y - 10.0),
                             Pos2::new(c.x - 6.0, c.y + 10.0),
@@ -1358,7 +1879,7 @@ impl App {
                         ];
                         p.add(egui::Shape::convex_polygon(
                             pts,
-                            rgba(255, 255, 255, 225),
+                            th.thumb_fg,
                             Stroke::NONE,
                         ));
                     }
@@ -1374,13 +1895,13 @@ impl App {
                             InfoState::Empty => (
                                 "Информация о видео".into(),
                                 "Вставьте ссылку — информация появится автоматически".into(),
-                                MUTED,
+                                th.muted,
                                 None,
                             ),
                             InfoState::Loading => (
                                 "Проверка ссылки…".into(),
                                 "Получаем данные с YouTube".into(),
-                                TEXT,
+                                th.text,
                                 None,
                             ),
                             InfoState::Error(e) => (
@@ -1390,7 +1911,7 @@ impl App {
                                 None,
                             ),
                             InfoState::Loaded(m) => {
-                                (m.title.clone(), m.meta.clone(), Color32::WHITE, Some(m.title.clone()))
+                                (m.title.clone(), m.meta.clone(), th.heading, Some(m.title.clone()))
                             }
                         };
 
@@ -1420,7 +1941,7 @@ impl App {
                             let r = ui
                                 .add(
                                     Label::new(
-                                        RichText::new(&meta).font(font_regular(12.5)).color(MUTED),
+                                        RichText::new(&meta).font(font_regular(12.5)).color(th.muted),
                                     )
                                     .truncate()
                                     .sense(Sense::click()),
@@ -1437,13 +1958,13 @@ impl App {
         ui.add_space(10.0);
 
         // ---- Параметры ----
-        glass_area(ui, 98.0, 20, Margin::symmetric(14, 11), |ui| {
+        glass_area(ui, &th, 98.0, 20, Margin::symmetric(14, 11), |ui| {
             // Качество + переключатели
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), 32.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    field_label(ui, "Качество", 62.0);
+                    field_label(ui, &th, "Качество", 62.0);
                     let names: Vec<&'static str> = qualities().iter().map(|q| q.name).collect();
                     let mut new_quality = self.quality;
                     ui.add_enabled_ui(edit, |ui| {
@@ -1453,7 +1974,7 @@ impl App {
                             .selected_text(
                                 RichText::new(names[self.quality.min(names.len() - 1)])
                                     .font(font_regular(14.0))
-                                    .color(if edit { TEXT } else { rgba(232, 228, 250, 140) }),
+                                    .color(if edit { th.text } else { th.soft_text(140) }),
                             )
                             .show_ui(ui, |ui| {
                                 for (i, n) in names.iter().enumerate() {
@@ -1474,7 +1995,7 @@ impl App {
                     }
                     ui.add_space(8.0);
                     let old_playlist = self.playlist;
-                    toggle_chip(ui, "Весь плейлист", &mut self.playlist, edit, time);
+                    toggle_chip(ui, "Весь плейлист", &mut self.playlist, edit, time, &th);
                     if self.playlist != old_playlist {
                         self.info_key.clear();
                         self.info_loaded = false;
@@ -1487,6 +2008,7 @@ impl App {
                         &mut self.subtitles,
                         edit && is_video_quality,
                         time,
+                        &th,
                     );
                 },
             );
@@ -1496,7 +2018,7 @@ impl App {
                 Vec2::new(ui.available_width(), 34.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    field_label(ui, "Папка", 62.0);
+                    field_label(ui, &th, "Папка", 62.0);
                     let bw = 104.0;
                     let te_w = (ui.available_width() - bw * 2.0 - 16.0).max(120.0);
                     let te = egui::TextEdit::singleline(&mut self.folder)
@@ -1504,9 +2026,10 @@ impl App {
                         .frame(input_frame())
                         .desired_width(te_w)
                         .font(font_regular(14.0))
-                        .text_color(if edit { TEXT } else { rgba(232, 228, 250, 140) });
+                        .text_color(if edit { th.text } else { th.soft_text(140) });
                     ui.add_enabled(edit, te);
-                    if glass_button(ui, "Обзор…", edit, bw, 32.0, 13.5, BtnIcon::Folder).clicked() {
+                    if glass_button(ui, "Обзор…", edit, bw, 32.0, 13.5, BtnIcon::Folder, &th).clicked()
+                    {
                         let mut dlg =
                             rfd::FileDialog::new().set_title("Выберите папку для сохранения видео");
                         let cur = PathBuf::from(self.folder.trim());
@@ -1526,6 +2049,7 @@ impl App {
                         32.0,
                         13.5,
                         BtnIcon::OpenExternal,
+                        &th,
                     )
                     .clicked()
                     {
@@ -1548,29 +2072,56 @@ impl App {
             Vec2::new(ui.available_width(), 46.0),
             Layout::left_to_right(Align::Center),
             |ui| {
-                if accent_button(ui, "Скачать", self.can_download(), 176.0, 46.0, 16.0, BtnIcon::Download)
-                    .clicked()
+                if accent_button(
+                    ui,
+                    "Скачать",
+                    self.can_download(),
+                    176.0,
+                    46.0,
+                    16.0,
+                    BtnIcon::Download,
+                    &th,
+                )
+                .clicked()
                 {
                     self.start_download();
                 }
                 ui.add_space(4.0);
-                if glass_button(ui, "В очередь", self.can_enqueue(), 162.0, 46.0, 14.5, BtnIcon::Plus)
-                    .clicked()
+                if glass_button(
+                    ui,
+                    "В очередь",
+                    self.can_enqueue(),
+                    162.0,
+                    46.0,
+                    14.5,
+                    BtnIcon::Plus,
+                    &th,
+                )
+                .clicked()
                 {
                     self.enqueue_current();
                     // сразу возвращаем фокус в поле ссылки — можно вставлять следующую (Ctrl+V)
                     self.focus_url_next = true;
                 }
                 ui.add_space(4.0);
-                if glass_button(ui, "Отмена", self.can_cancel(), 112.0, 46.0, 14.5, BtnIcon::Close)
-                    .clicked()
+                if glass_button(
+                    ui,
+                    "Отмена",
+                    self.can_cancel(),
+                    112.0,
+                    46.0,
+                    14.5,
+                    BtnIcon::Close,
+                    &th,
+                )
+                .clicked()
                 {
                     self.request_cancel();
                 }
                 ui.add_space(6.0);
                 let (st, kind, tip) = self.status_view();
                 let color = match kind {
-                    StatusKind::Normal => TEXT,
+                    StatusKind::Normal => th.text,
                     StatusKind::Ok => STATUS_OK,
                     StatusKind::Error => STATUS_ERR,
                     StatusKind::Warn => STATUS_WARN,
@@ -1584,7 +2135,7 @@ impl App {
                         if downloading {
                             Color32::from_rgb(150, 168, 255)
                         } else {
-                            rgba(205, 200, 240, 200)
+                            th.soft_text(200)
                         }
                     }
                 };
@@ -1621,7 +2172,7 @@ impl App {
         ui.add_space(10.0);
 
         // ---- Прогресс ----
-        paint_progress(ui, self.progress_fraction(), self.is_marquee(), time);
+        paint_progress(ui, self.progress_fraction(), self.is_marquee(), time, &th);
 
         // ---- Очередь скачивания ----
         ui.add_space(10.0);
@@ -1629,7 +2180,7 @@ impl App {
 
         // ---- Журнал ----
         ui.add_space(10.0);
-        glass_area(ui, 174.0, 20, Margin::symmetric(12, 10), |ui| {
+        glass_area(ui, &th, 174.0, 20, Margin::symmetric(12, 10), |ui| {
             let h = ui.available_height();
             egui::ScrollArea::vertical()
                 .id_salt("log")
@@ -1643,12 +2194,12 @@ impl App {
                         ui.add(Label::new(
                             RichText::new("Здесь появится журнал скачивания.")
                                 .font(font_mono(12.3))
-                                .color(rgba(255, 255, 255, 95)),
+                                .color(th.soft_text(100)),
                         ));
                     } else {
                         for line in &self.log {
                             ui.add(Label::new(
-                                RichText::new(line).font(font_mono(12.3)).color(LOG_TEXT),
+                                RichText::new(line).font(font_mono(12.3)).color(th.log_text),
                             ));
                         }
                     }
@@ -1658,6 +2209,12 @@ impl App {
         if retry_clicked {
             self.retry_info();
         }
+        if open_settings {
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            self.show_settings = true;
+        }
     }
 
     /// Диалог первого запуска: спрашиваем разрешение, прежде чем что-либо скачивать.
@@ -1666,6 +2223,7 @@ impl App {
         if !self.show_deps_confirm {
             return;
         }
+        let th = self.theme.clone();
         let screen = ctx.viewport_rect();
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("deps_modal_dim"));
         ctx.layer_painter(layer)
@@ -1680,8 +2238,8 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(
                 Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(32, 26, 74, 252))
-                    .stroke(Stroke::new(1.0, rgba(255, 255, 255, 78)))
+                    .fill(th.modal_bg)
+                    .stroke(Stroke::new(1.0, th.modal_stroke))
                     .corner_radius(20)
                     .inner_margin(Margin::same(20))
                     .shadow(Shadow {
@@ -1704,7 +2262,7 @@ impl App {
                         "Для работы программе нужно скачать компоненты (около 150 МБ): yt-dlp, FFmpeg и Deno.",
                     )
                     .font(font_regular(14.0))
-                    .color(TEXT),
+                    .color(th.text),
                 );
                 ui.add_space(5.0);
                 ui.label(
@@ -1712,13 +2270,13 @@ impl App {
                         "Они сохранятся в папку bin рядом с программой — в систему ничего не устанавливается. Нужен доступ в интернет.",
                     )
                     .font(font_regular(13.0))
-                    .color(MUTED),
+                    .color(th.muted),
                 );
                 ui.add_space(12.0);
                 ui.label(
                     RichText::new("Скачать компоненты и продолжить?")
                         .font(font_regular(14.0))
-                        .color(TEXT),
+                        .color(th.text),
                 );
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -1730,13 +2288,16 @@ impl App {
                         40.0,
                         14.0,
                         BtnIcon::Download,
+                        &th,
                     )
                     .clicked()
                     {
                         action = Some(true);
                     }
                     ui.add_space(4.0);
-                    if glass_button(ui, "Выход", true, 112.0, 40.0, 14.0, BtnIcon::None).clicked() {
+                    if glass_button(ui, "Выход", true, 112.0, 40.0, 14.0, BtnIcon::None, &th)
+                        .clicked()
+                    {
                         action = Some(false);
                     }
                 });
@@ -1758,6 +2319,7 @@ impl App {
 
     /// Панель очереди: список добавленных видео с прогрессом и управлением.
     fn draw_queue(&mut self, ui: &mut egui::Ui, time: f32) {
+        let th = self.theme.clone();
         // Живой прогресс активного элемента очереди
         let live = match &self.job {
             Some(Job::Download {
@@ -1811,7 +2373,7 @@ impl App {
         let mut remove_id: Option<u64> = None;
         let mut clear_finished = false;
 
-        glass_area(ui, 138.0, 20, Margin::symmetric(12, 9), |ui| {
+        glass_area(ui, &th, 138.0, 20, Margin::symmetric(12, 9), |ui| {
             // Заголовок очереди
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), 22.0),
@@ -1820,7 +2382,7 @@ impl App {
                     ui.label(
                         RichText::new("Очередь")
                             .font(font_bold(14.0))
-                            .color(Color32::WHITE),
+                            .color(th.heading),
                     );
                     if total > 0 {
                         ui.add_space(2.0);
@@ -1828,14 +2390,14 @@ impl App {
                         if pending > 0 {
                             info.push_str(&format!("  •  ожидает {pending}"));
                         }
-                        ui.label(RichText::new(info).font(font_regular(12.0)).color(MUTED));
+                        ui.label(RichText::new(info).font(font_regular(12.0)).color(th.muted));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if finished > 0 {
                             let l = ui.add(egui::Link::new(
                                 RichText::new("Очистить завершённые")
                                     .font(font_regular(11.5))
-                                    .color(MUTED),
+                                    .color(th.muted),
                             ));
                             if l.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1862,7 +2424,7 @@ impl App {
                         ui.add(Label::new(
                             RichText::new("Очередь пуста — вставьте ссылку и нажмите «В очередь»")
                                 .font(font_regular(12.5))
-                                .color(rgba(255, 255, 255, 100)),
+                                .color(th.soft_text(110)),
                         ));
                         return;
                     }
@@ -1880,16 +2442,17 @@ impl App {
                                     r.percent as f32,
                                     r.cancelled_now,
                                     time,
+                                    &th,
                                 );
                                 ui.add_space(6.0);
                                 let right_w = 92.0;
                                 let title_w = (ui.available_width() - right_w).max(100.0);
                                 let title_color = match r.status {
-                                    QueueStatus::Pending => rgba(236, 232, 250, 215),
-                                    QueueStatus::Running => Color32::WHITE,
-                                    QueueStatus::Done => rgba(236, 242, 255, 235),
-                                    QueueStatus::Error => Color32::from_rgb(255, 186, 198),
-                                    QueueStatus::Cancelled => rgba(232, 226, 248, 165),
+                                    QueueStatus::Pending => th.soft_text(212),
+                                    QueueStatus::Running => th.heading,
+                                    QueueStatus::Done => th.soft_text(238),
+                                    QueueStatus::Error => if th.light { Color32::from_rgb(190, 40, 62) } else { Color32::from_rgb(255, 186, 198) },
+                                    QueueStatus::Cancelled => th.soft_text(165),
                                 };
                                 let mut tip = format!("{}\n{}", r.title, r.url);
                                 if !r.message.is_empty() {
@@ -1918,7 +2481,7 @@ impl App {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if r.status == QueueStatus::Running {
                                         ui.add_space(22.0);
-                                    } else if mini_close_button(ui, 20.0).clicked() {
+                                    } else if mini_close_button(ui, 20.0, "Убрать из очереди", &th).clicked() {
                                         remove_id = Some(r.id);
                                     }
                                     ui.add_space(6.0);
@@ -1933,7 +2496,7 @@ impl App {
                                                 if r.cancelled_now {
                                                     STATUS_WARN
                                                 } else {
-                                                    Color32::from_rgb(204, 216, 255)
+                                                    if th.light { th.c_primary } else { Color32::from_rgb(204, 216, 255) }
                                                 },
                                             ),
                                         ));
@@ -1941,7 +2504,7 @@ impl App {
                                         ui.add(Label::new(
                                             RichText::new(r.qlabel)
                                                 .font(font_regular(12.0))
-                                                .color(MUTED),
+                                                .color(th.muted),
                                         ));
                                     }
                                 });
@@ -1961,12 +2524,237 @@ impl App {
         }
     }
 
+    /// Окно настроек: цвет фона (тема), стиль градиента, анимация фона, стеклянные панели.
+    /// Все изменения применяются сразу и сохраняются в settings.json.
+    #[allow(deprecated)]
+    fn draw_settings_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let th = self.theme.clone();
+        let time = ctx.input(|i| i.time) as f32;
+        let screen = ctx.viewport_rect();
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("settings_modal_dim"));
+        ctx.layer_painter(layer).rect_filled(
+            screen,
+            CornerRadius::ZERO,
+            Color32::from_black_alpha(if th.light { 70 } else { 110 }),
+        );
+        // Прозрачная область на переднем плане перехватывает клики по основному окну
+        egui::Area::new(egui::Id::new("settings_blocker"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.left_top())
+            .show(ctx, |ui| {
+                ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+            });
+
+        let mut new_preset = self.preset;
+        let mut new_grad = self.gradient_idx.min(GRADIENT_STYLES.len() - 1);
+        let mut new_anim = self.anim_idx.min(ANIM_STYLES.len() - 1);
+        let mut new_glass = self.glass;
+        let mut close = false;
+        let mut reset = false;
+
+        egui::Window::new("settings_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                Frame::new()
+                    .fill(th.modal_bg)
+                    .stroke(Stroke::new(1.0, th.modal_stroke))
+                    .corner_radius(20)
+                    .inner_margin(Margin::same(20))
+                    .shadow(Shadow {
+                        offset: [0, 12],
+                        blur: 38,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if th.light { 60 } else { 140 }),
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(452.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Настройки")
+                            .font(font_bold(18.0))
+                            .color(th.heading),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if mini_close_button(ui, 24.0, "Закрыть", &th).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+
+                // ---- Цвет фона ----
+                ui.label(
+                    RichText::new("Цвет фона")
+                        .font(font_regular(12.5))
+                        .color(th.muted),
+                );
+                ui.add_space(6.0);
+                let mut row = 0usize;
+                while row < THEME_PRESETS.len() {
+                    ui.horizontal(|ui| {
+                        if theme_swatch_button(ui, row, new_preset == row, &th).clicked() {
+                            new_preset = row;
+                        }
+                        if row + 1 < THEME_PRESETS.len()
+                            && theme_swatch_button(ui, row + 1, new_preset == row + 1, &th)
+                                .clicked()
+                        {
+                            new_preset = row + 1;
+                        }
+                    });
+                    row += 2;
+                    if row < THEME_PRESETS.len() {
+                        ui.add_space(6.0);
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Иконка в шапке и окне перекрашивается под выбранный цвет.")
+                        .font(font_regular(11.5))
+                        .color(th.muted),
+                );
+
+                // ---- Градиент фона ----
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Градиент фона")
+                        .font(font_regular(12.5))
+                        .color(th.muted),
+                );
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (name, _)) in GRADIENT_STYLES.iter().enumerate() {
+                        let mut on = new_grad == i;
+                        if toggle_chip(ui, name, &mut on, true, time, &th).clicked() {
+                            new_grad = i;
+                        }
+                    }
+                });
+
+                // ---- Анимация фона ----
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Анимация фона")
+                        .font(font_regular(12.5))
+                        .color(th.muted),
+                );
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (name, _)) in ANIM_STYLES.iter().enumerate() {
+                        let mut on = new_anim == i;
+                        if toggle_chip(ui, name, &mut on, true, time, &th).clicked() {
+                            new_anim = i;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                let anim_desc = match ANIM_STYLES[new_anim].1 {
+                    AnimStyle::Still => "Статичный фон: без анимации и лишней нагрузки на видеокарту.",
+                    AnimStyle::Flow => "Плавное переливание оттенков, лент и световых пятен.",
+                    AnimStyle::Waves => "Волнообразное движение пятен, лент и полос фона.",
+                    AnimStyle::Pulse => "Свечения плавно «дышат» — пульсация яркости и цвета.",
+                    AnimStyle::Sparkles => "По фону летают и мерцают десятки частиц-искр.",
+                };
+                ui.label(
+                    RichText::new(anim_desc)
+                        .font(font_regular(11.5))
+                        .color(th.muted),
+                );
+
+                // ---- Интерфейс ----
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Интерфейс")
+                        .font(font_regular(12.5))
+                        .color(th.muted),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    toggle_chip(ui, "Стеклянные панели", &mut new_glass, true, time, &th);
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(if new_glass {
+                        "Полупрозрачные панели с бликами — стиль «жидкое стекло»."
+                    } else {
+                        "Плотные матовые панели без прозрачности и бликов."
+                    })
+                    .font(font_regular(11.5))
+                    .color(th.muted),
+                );
+
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    if accent_button(ui, "Готово", true, 132.0, 38.0, 14.5, BtnIcon::None, &th)
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                    ui.add_space(4.0);
+                    if glass_button(
+                        ui,
+                        "Сбросить",
+                        true,
+                        128.0,
+                        38.0,
+                        13.5,
+                        BtnIcon::Refresh,
+                        &th,
+                    )
+                    .clicked()
+                    {
+                        reset = true;
+                    }
+                });
+            });
+
+        if reset {
+            new_preset = 0;
+            new_grad = 0;
+            new_anim = 1;
+            new_glass = true;
+        }
+        let mut changed = false;
+        if new_preset != self.preset {
+            self.preset = new_preset;
+            changed = true;
+        }
+        if new_grad != self.gradient_idx {
+            self.gradient_idx = new_grad;
+            changed = true;
+        }
+        if new_anim != self.anim_idx {
+            self.anim_idx = new_anim;
+            changed = true;
+        }
+        if new_glass != self.glass {
+            self.glass = new_glass;
+            changed = true;
+        }
+        if changed {
+            self.refresh_theme(ctx);
+            self.save_settings_if_user();
+        }
+        if close {
+            self.show_settings = false;
+        }
+    }
+
     #[allow(deprecated)]
     fn draw_close_modal(&mut self, ctx: &egui::Context) {
         if !self.show_close_confirm {
             return;
         }
         // Затемняем фон
+        let th = self.theme.clone();
         let screen = ctx.viewport_rect();
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("modal_dim"));
         ctx.layer_painter(layer)
@@ -1980,8 +2768,8 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(
                 Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(32, 26, 74, 252))
-                    .stroke(Stroke::new(1.0, rgba(255, 255, 255, 78)))
+                    .fill(th.modal_bg)
+                    .stroke(Stroke::new(1.0, th.modal_stroke))
                     .corner_radius(20)
                     .inner_margin(Margin::same(20))
                     .shadow(Shadow {
@@ -2002,7 +2790,7 @@ impl App {
                 ui.label(
                     RichText::new("Прервать загрузку и закрыть программу?")
                         .font(font_regular(14.0))
-                        .color(MUTED),
+                        .color(th.muted),
                 );
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
@@ -2014,6 +2802,7 @@ impl App {
                         40.0,
                         14.0,
                         BtnIcon::None,
+                        &th,
                     )
                     .clicked()
                     {
@@ -2024,7 +2813,8 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     ui.add_space(4.0);
-                    if glass_button(ui, "Остаться", true, 114.0, 40.0, 14.0, BtnIcon::None).clicked()
+                    if glass_button(ui, "Остаться", true, 114.0, 40.0, 14.0, BtnIcon::None, &th)
+                        .clicked()
                     {
                         self.show_close_confirm = false;
                     }
@@ -2033,14 +2823,37 @@ impl App {
     }
 
     fn schedule_repaint(&self, ctx: &egui::Context) {
-        // Фон анимирован постоянно — просим перерисовку ~30 раз в секунду.
-        ctx.request_repaint_after(Duration::from_millis(ANIM_FRAME_MS));
+        // При анимированном фоне перерисовываем кадр ~30 раз в секунду; при статичном —
+        // только пока идёт работа (загрузка, установка, открыт диалог).
+        let busy = self.job.is_some()
+            || self.thumb_pending
+            || self.url_dirty_at.is_some()
+            || self.show_close_confirm
+            || self.show_deps_confirm
+            || self.show_settings
+            || self.exit_at.is_some()
+            || self.cancel_at.is_some()
+            || (self.screenshot_path.is_some() && !self.screenshot_done.load(Ordering::SeqCst));
+        if self.theme.animate() || busy {
+            let ms = if self.theme.animate() || self.is_marquee() {
+                ANIM_FRAME_MS
+            } else {
+                80
+            };
+            ctx.request_repaint_after(Duration::from_millis(ms));
+        }
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.icon_synced {
+            // Синхронизируем иконку окна с выбранной темой (она могла отличаться от стандартной)
+            self.icon_synced = true;
+            let icon = make_icon(&self.theme);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon))));
+        }
         self.process_events(&ctx);
         self.process_timers(&ctx);
         self.handle_close_request(&ctx);
@@ -2052,6 +2865,7 @@ impl eframe::App for App {
         if ctrl_v
             && !self.show_close_confirm
             && !self.show_deps_confirm
+            && !self.show_settings
             && ctx.memory(|m| m.focused().is_none())
         {
             self.paste_from_clipboard();
@@ -2083,7 +2897,10 @@ impl eframe::App for App {
 
         let full = ui.max_rect();
         let time = ctx.input(|i| i.time) as f32;
-        paint_background(ui.painter(), full, time);
+        // Для статичного фона время «замораживается» на нуле
+        let bg_time = if self.theme.animate() { time } else { 0.0 };
+        let theme_snapshot = self.theme.clone();
+        paint_background(ui.painter(), full, bg_time, &theme_snapshot);
 
         let content = Rect::from_min_max(
             Pos2::new(full.left() + PAD_X as f32, full.top() + PAD_TOP),
@@ -2104,12 +2921,12 @@ impl eframe::App for App {
 
         self.draw_close_modal(&ctx);
         self.draw_deps_modal(&ctx);
+        self.draw_settings_modal(&ctx);
         self.schedule_repaint(&ctx);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        let c = Color32::from_rgb(10, 9, 32);
-        c.to_normalized_gamma_f32()
+        self.theme.clear.to_normalized_gamma_f32()
     }
 }
 
@@ -2117,12 +2934,30 @@ impl eframe::App for App {
 //  Цветовые утилиты и градиентные формы
 // ---------------------------------------------------------------------------
 
+/// Перевод премультиплированного Color32 в непредумноженные компоненты (0..255).
+fn straight_rgba(c: Color32) -> (f32, f32, f32, f32) {
+    let a = c.a() as f32;
+    if a <= 0.0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let k = 255.0 / a;
+    (
+        (c.r() as f32 * k).min(255.0),
+        (c.g() as f32 * k).min(255.0),
+        (c.b() as f32 * k).min(255.0),
+        a,
+    )
+}
+
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
-    let r = a.r() as f32 + (b.r() as f32 - a.r() as f32) * t;
-    let g = a.g() as f32 + (b.g() as f32 - a.g() as f32) * t;
-    let bl = a.b() as f32 + (b.b() as f32 - a.b() as f32) * t;
-    let al = a.a() as f32 + (b.a() as f32 - a.a() as f32) * t;
+    // Интерполируем непредумноженные цвета (важно для полупрозрачных бликов и теней)
+    let (ar, ag, ab, aa) = straight_rgba(a);
+    let (br, bg, bb, ba) = straight_rgba(b);
+    let r = ar + (br - ar) * t;
+    let g = ag + (bg - ag) * t;
+    let bl = ab + (bb - ab) * t;
+    let al = aa + (ba - aa) * t;
     Color32::from_rgba_unmultiplied(
         r.round().clamp(0.0, 255.0) as u8,
         g.round().clamp(0.0, 255.0) as u8,
@@ -2196,93 +3031,378 @@ fn gradient_round_rect(
 //  Анимированный «жидкий» фон
 // ---------------------------------------------------------------------------
 
-fn paint_background(painter: &egui::Painter, rect: Rect, t: f32) {
-    // Базовый градиент медленно перетекает между фиолетовой и сине-синей палитрами
-    let purple = [
-        Color32::from_rgb(18, 11, 48),   // TL
-        Color32::from_rgb(76, 32, 158),  // TR — насыщенный фиолетовый
-        Color32::from_rgb(28, 15, 80),   // BL
-        Color32::from_rgb(54, 22, 128),  // BR
-    ];
-    let blue = [
-        Color32::from_rgb(5, 18, 58),
-        Color32::from_rgb(16, 66, 170),
-        Color32::from_rgb(8, 36, 112),
-        Color32::from_rgb(20, 58, 152),
-    ];
+fn particle_cfg(anim: AnimStyle) -> (usize, f32, f32) {
+    // (количество, скорость дрейфа, скорость мерцания)
+    match anim {
+        AnimStyle::Still => (16, 0.0, 0.0),
+        AnimStyle::Flow => (18, 1.0, 1.0),
+        AnimStyle::Waves => (8, 1.4, 0.7),
+        AnimStyle::Pulse => (14, 0.8, 1.6),
+        AnimStyle::Sparkles => (64, 1.7, 2.1),
+    }
+}
+
+fn paint_particles(
+    painter: &egui::Painter,
+    rect: Rect,
+    t: f32,
+    th: &UiTheme,
+    count: usize,
+    drift: f32,
+    twinkle: f32,
+) {
+    let base = if th.light {
+        th.c_primary
+    } else {
+        lighten(th.c_primary, 0.8)
+    };
+    for i in 0..count {
+        let fi = i as f32;
+        let fx = (fi * 0.618_034 + 0.045 * drift * (t * 0.14 + fi * 1.3).sin()).rem_euclid(1.0);
+        let fy = (fi * 0.754_878 + 0.055 * drift * (t * 0.10 + fi * 1.9).cos()).rem_euclid(1.0);
+        let r = if count > 30 {
+            0.9 + (fi * 3.71).sin().abs() * 1.9
+        } else {
+            1.2 + (fi * 3.71).sin().abs() * 2.0
+        };
+        let tw = 0.5 + 0.5 * (t * 0.65 * twinkle + fi * 2.1).sin();
+        let a = (10.0 + 60.0 * tw * tw) as u8;
+        let a = if th.light { (a as f32 * 0.8) as u8 } else { a };
+        painter.circle_filled(
+            pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height()),
+            r,
+            rgba(base.r(), base.g(), base.b(), a),
+        );
+    }
+}
+
+fn paint_background(painter: &egui::Painter, rect: Rect, t: f32, th: &UiTheme) {
+    match th.gradient {
+        GradientStyle::Aurora => paint_bg_aurora(painter, rect, t, th),
+        GradientStyle::Linear => paint_bg_linear(painter, rect, t, th),
+        GradientStyle::Radial => paint_bg_radial(painter, rect, t, th),
+        GradientStyle::Waves => paint_bg_waves(painter, rect, t, th),
+    }
+    // Лёгкое затемнение к низу — для контраста журнала (только в тёмных темах)
+    if !th.light {
+        let dark = darken(th.clear, 0.35);
+        let mut shade = egui::Mesh::default();
+        shade.colored_vertex(rect.left_top(), rgba(dark.r(), dark.g(), dark.b(), 0));
+        shade.colored_vertex(rect.right_top(), rgba(dark.r(), dark.g(), dark.b(), 0));
+        shade.colored_vertex(rect.left_bottom(), rgba(dark.r(), dark.g(), dark.b(), 64));
+        shade.colored_vertex(rect.right_bottom(), rgba(dark.r(), dark.g(), dark.b(), 64));
+        shade.add_triangle(0, 1, 2);
+        shade.add_triangle(2, 1, 3);
+        painter.add(egui::Shape::mesh(shade));
+    }
+}
+
+/// Градиент «Аврора»: многоцветные пятна, ленты и искры. Поддерживает все анимации.
+fn paint_bg_aurora(painter: &egui::Painter, rect: Rect, t: f32, th: &UiTheme) {
     let phases = [0.0f32, 1.9, 3.4, 4.9];
     let mut cc = [Color32::BLACK; 4];
     for i in 0..4 {
         let k = 0.5 + 0.5 * (t * 0.20 + phases[i]).sin();
-        cc[i] = lerp_color(purple[i], blue[i], k);
+        cc[i] = lerp_color(th.bg_a[i], th.bg_b[i], k);
     }
     gradient_round_rect(painter, rect, 0.0, cc[0], cc[1], cc[2], cc[3]);
 
     let w = rect.width();
     let h = rect.height();
-    let violet = Color32::from_rgb(152, 94, 255);
-    let indigo = Color32::from_rgb(104, 114, 255);
-    let blue_c = Color32::from_rgb(50, 130, 255);
-    let sky = Color32::from_rgb(72, 198, 255);
-    let magenta = Color32::from_rgb(206, 88, 255);
+    let ls = if th.light { 0.55 } else { 1.0 };
+    let violet = th.c_primary;
+    let sky = th.c_sky;
+    let magenta = th.c_tertiary;
+    let blue_c = th.c_secondary;
+    let indigo = lerp_color(violet, blue_c, 0.35);
 
-    // Две «авроральные» ленты, медленно плывущие по фону
-    paint_ribbon(painter, rect, t, 0.0, violet, sky, 0.32, 0.15, -0.16, 0.115, 0.056);
-    paint_ribbon(painter, rect, t, 2.3, magenta, blue_c, 0.68, 0.13, 0.14, 0.105, 0.048);
+    // Параметры движения/пульсации для выбранной анимации
+    let (amp, pulse_amp, color_rate, strength_scale, rib_k) = match th.anim {
+        AnimStyle::Still => (1.0, 0.0, 0.0, 1.0, 1.0),
+        AnimStyle::Flow => (1.0, 0.10, 1.0, 1.0, 1.0),
+        AnimStyle::Waves => (1.9, 0.06, 0.75, 0.95, 1.15),
+        AnimStyle::Pulse => (0.5, 0.42, 2.0, 1.0, 0.75),
+        AnimStyle::Sparkles => (0.8, 0.08, 0.55, 0.78, 0.8),
+    };
+    let pulse_freq = if th.anim == AnimStyle::Pulse { 2.1 } else { 1.25 };
+    let strength = |base: f32, phase: f32| -> f32 {
+        (base * strength_scale * ls * (1.0 + pulse_amp * (t * pulse_freq + phase).sin())).clamp(0.04, 0.95)
+    };
+    let motion = |seed: f32, bx: f32, by: f32, sx: f32, sy: f32| -> Pos2 {
+        let (dx, dy) = match th.anim {
+            AnimStyle::Still => (0.0, 0.0),
+            AnimStyle::Flow => (sx * (t * 0.27 + seed).sin(), sy * (t * 0.21 + seed * 0.8).cos()),
+            AnimStyle::Waves => (
+                sx * 1.9 * (t * 0.50 + seed).sin(),
+                sy * 1.9 * (t * 0.95 + seed * 1.6).sin(),
+            ),
+            AnimStyle::Pulse => (
+                sx * 0.55 * (t * 0.40 + seed).sin(),
+                sy * 0.55 * (t * 0.34 + seed * 0.8).cos(),
+            ),
+            AnimStyle::Sparkles => (
+                sx * 0.8 * (t * 0.16 + seed).sin(),
+                sy * 0.8 * (t * 0.13 + seed * 0.8).cos(),
+            ),
+        };
+        pos2(rect.left() + w * (bx + dx), rect.top() + h * (by + dy))
+    };
 
-    // Большие дышащие световые пятна, переливающиеся между оттенками
-    let b1 = pos2(
-        rect.left() + w * (0.80 + 0.10 * (t * 0.27).sin()),
-        rect.top() + h * (0.05 + 0.11 * (t * 0.21).cos()),
+    // Две «авроральные» ленты
+    paint_ribbon(
+        painter, rect, t, 0.0, violet, sky, 0.32, 0.15 * amp, -0.16, 0.115, 0.056 * rib_k * ls,
     );
-    let c1 = lerp_color(violet, sky, 0.5 + 0.5 * (t * 0.24 + 0.6).sin());
-    soft_glow(painter, b1, w * 0.52, c1, 0.58 + 0.10 * (t * 0.41).sin(), rect, 30);
-
-    let b2 = pos2(
-        rect.left() + w * (0.06 + 0.10 * (t * 0.20 + 1.2).sin()),
-        rect.top() + h * (0.44 + 0.18 * (t * 0.17 + 0.5).cos()),
+    paint_ribbon(
+        painter, rect, t, 2.3, magenta, blue_c, 0.68, 0.13 * amp, 0.14, 0.105, 0.048 * rib_k * ls,
     );
-    let c2 = lerp_color(blue_c, magenta, 0.5 + 0.5 * (t * 0.20 + 2.2).sin());
-    soft_glow(painter, b2, w * 0.44, c2, 0.40, rect, 30);
 
-    let b3 = pos2(
-        rect.left() + w * (0.78 + 0.12 * (t * 0.16 + 0.7).cos()),
-        rect.top() + h * (0.98 + 0.05 * (t * 0.25).sin()),
-    );
-    let c3 = lerp_color(magenta, indigo, 0.5 + 0.5 * (t * 0.19 + 4.0).sin());
-    soft_glow(painter, b3, w * 0.48, c3, 0.36, rect, 30);
+    // Большие дышащие световые пятна
+    let c1 = lerp_color(violet, sky, 0.5 + 0.5 * (t * 0.24 * color_rate + 0.6).sin());
+    soft_glow(painter, motion(0.4, 0.80, 0.05, 0.10, 0.11), w * 0.52, c1, strength(0.58, 0.0), rect, 30);
 
-    let b4 = pos2(
-        rect.left() + w * (0.03 + 0.08 * (t * 0.22 + 2.4).sin()),
-        rect.top() + h * (1.0 + 0.02 * (t * 0.19).cos()),
-    );
-    let c4 = lerp_color(sky, indigo, 0.5 + 0.5 * (t * 0.21 + 1.0).sin());
-    soft_glow(painter, b4, w * 0.40, c4, 0.36, rect, 30);
+    let c2 = lerp_color(blue_c, magenta, 0.5 + 0.5 * (t * 0.20 * color_rate + 2.2).sin());
+    soft_glow(painter, motion(1.3, 0.06, 0.44, 0.10, 0.18), w * 0.44, c2, strength(0.40, 1.7), rect, 30);
+
+    let c3 = lerp_color(magenta, indigo, 0.5 + 0.5 * (t * 0.19 * color_rate + 4.0).sin());
+    soft_glow(painter, motion(2.6, 0.78, 0.98, 0.12, 0.05), w * 0.48, c3, strength(0.36, 3.1), rect, 30);
+
+    let c4 = lerp_color(sky, indigo, 0.5 + 0.5 * (t * 0.21 * color_rate + 1.0).sin());
+    soft_glow(painter, motion(3.9, 0.03, 1.0, 0.08, 0.02), w * 0.40, c4, strength(0.36, 4.4), rect, 30);
 
     // Блуждающий мягкий блик
-    let b5 = pos2(
-        rect.left() + w * (0.52 + 0.24 * (t * 0.11).sin()),
-        rect.top() + h * (0.34 + 0.20 * (t * 0.13 + 1.3).sin()),
-    );
     let c5 = lerp_color(
-        Color32::from_rgb(190, 200, 255),
-        Color32::from_rgb(150, 230, 255),
-        0.5 + 0.5 * (t * 0.18).sin(),
+        lerp_color(violet, Color32::WHITE, 0.45),
+        lerp_color(sky, Color32::WHITE, 0.35),
+        0.5 + 0.5 * (t * 0.18 * color_rate).sin(),
     );
-    soft_glow(painter, b5, w * 0.18, c5, 0.12, rect, 22);
+    let b5_strength = if th.anim == AnimStyle::Sparkles { 0.06 } else { 0.12 * ls };
+    soft_glow(painter, motion(5.1, 0.52, 0.34, 0.24, 0.20), w * 0.18, c5, b5_strength, rect, 22);
 
-    // Мелкие мерцающие «искры»
-    paint_particles(painter, rect, t);
+    let (cnt, drift, twk) = particle_cfg(th.anim);
+    paint_particles(painter, rect, t, th, cnt, drift, twk);
+}
 
-    // Лёгкое затемнение к низу — для контраста журнала
-    let mut shade = egui::Mesh::default();
-    shade.colored_vertex(rect.left_top(), rgba(6, 6, 24, 0));
-    shade.colored_vertex(rect.right_top(), rgba(6, 6, 24, 0));
-    shade.colored_vertex(rect.left_bottom(), rgba(4, 6, 26, 64));
-    shade.colored_vertex(rect.right_bottom(), rgba(4, 6, 26, 64));
-    shade.add_triangle(0, 1, 2);
-    shade.add_triangle(2, 1, 3);
-    painter.add(egui::Shape::mesh(shade));
+/// Градиент «Линейный»: плавный диагональный переход цветов + мягкие блики.
+fn paint_bg_linear(painter: &egui::Painter, rect: Rect, t: f32, th: &UiTheme) {
+    let w = rect.width();
+    let h = rect.height();
+    let ls = if th.light { 0.55 } else { 1.0 };
+    let (ka, kb, pulse) = match th.anim {
+        AnimStyle::Still => (0.35, 0.0, 0.0),
+        AnimStyle::Flow => (
+            0.5 + 0.5 * (t * 0.22).sin(),
+            0.5 + 0.5 * (t * 0.16 + 1.2).sin(),
+            0.0,
+        ),
+        AnimStyle::Waves => (
+            0.5 + 0.5 * (t * 0.55).sin(),
+            0.5 + 0.5 * (t * 0.42 + 1.2).sin(),
+            0.0,
+        ),
+        AnimStyle::Pulse => (
+            0.5 + 0.5 * (t * 0.30).sin(),
+            0.5 + 0.5 * (t * 0.30 + 1.0).sin(),
+            0.12 * (t * 1.6).sin(),
+        ),
+        AnimStyle::Sparkles => (
+            0.5 + 0.5 * (t * 0.10).sin(),
+            0.5 + 0.5 * (t * 0.08 + 1.2).sin(),
+            0.0,
+        ),
+    };
+    let a = lerp_color(th.bg_a[0], th.bg_b[0], ka);
+    let b = lerp_color(th.bg_a[1], th.bg_b[1], kb);
+    let c = lerp_color(th.bg_a[2], th.bg_b[2], ka * 0.5 + kb * 0.5);
+    let d = lerp_color(th.bg_a[3], th.bg_b[3], kb);
+    let (tl, tr, bl, br) = if pulse.abs() > 0.001 {
+        (
+            lerp_color(a, th.bg_b[3], pulse * 2.0),
+            lerp_color(b, th.bg_a[0], pulse.abs()),
+            lerp_color(c, th.bg_b[1], pulse * 2.0),
+            lerp_color(d, th.bg_a[2], pulse.abs()),
+        )
+    } else {
+        (a, b, c, d)
+    };
+    gradient_round_rect(painter, rect, 0.0, tl, tr, bl, br);
+
+    // Блуждающее световое пятно
+    let (gx, gy, gs) = match th.anim {
+        AnimStyle::Still => (0.72, 0.18, 0.60),
+        AnimStyle::Flow => (
+            0.72 + 0.16 * (t * 0.18).sin(),
+            0.18 + 0.22 * (t * 0.14).cos(),
+            0.65 + 0.10 * (t * 0.30).sin(),
+        ),
+        AnimStyle::Waves => (
+            0.5 + 0.38 * (t * 0.35).sin(),
+            0.42 + 0.30 * (t * 0.70).sin(),
+            0.62 + 0.12 * (t * 0.70).cos(),
+        ),
+        AnimStyle::Pulse => (
+            0.62 + 0.05 * (t * 0.20).sin(),
+            0.28,
+            0.55 + 0.22 * (t * 0.80).sin(),
+        ),
+        AnimStyle::Sparkles => (
+            0.68 + 0.08 * (t * 0.10).sin(),
+            0.22 + 0.08 * (t * 0.08).cos(),
+            0.58,
+        ),
+    };
+    let cg = lerp_color(th.c_primary, th.c_secondary, 0.5 + 0.5 * (t * 0.20).sin());
+    soft_glow(
+        painter,
+        pos2(rect.left() + w * gx, rect.top() + h * gy),
+        w * gs,
+        cg,
+        if th.anim == AnimStyle::Still { 0.30 } else { 0.36 } * ls,
+        rect,
+        30,
+    );
+    // Второй блик снизу-слева
+    let cg2 = lerp_color(th.c_tertiary, th.c_sky, 0.5 + 0.5 * (t * 0.17 + 1.0).sin());
+    let (g2x, g2y) = match th.anim {
+        AnimStyle::Still => (0.12, 0.86),
+        AnimStyle::Waves => (
+            0.25 + 0.30 * (t * 0.40 + 1.5).sin(),
+            0.82 + 0.10 * (t * 0.80).sin(),
+        ),
+        _ => (
+            0.12 + 0.08 * (t * 0.15 + 1.0).sin(),
+            0.86 + 0.06 * (t * 0.12).cos(),
+        ),
+    };
+    soft_glow(
+        painter,
+        pos2(rect.left() + w * g2x, rect.top() + h * g2y),
+        w * 0.50,
+        cg2,
+        0.26 * ls,
+        rect,
+        28,
+    );
+
+    let (cnt, drift, twk) = particle_cfg(th.anim);
+    paint_particles(painter, rect, t, th, cnt, drift, twk);
+}
+
+/// Градиент «Радиальный»: свечение из центра, пульсирующее и движущееся.
+fn paint_bg_radial(painter: &egui::Painter, rect: Rect, t: f32, th: &UiTheme) {
+    let w = rect.width();
+    let h = rect.height();
+    let ls = if th.light { 0.55 } else { 1.0 };
+    let base = lerp_color(th.bg_a[0], th.bg_b[0], 0.5 + 0.5 * (t * 0.15).sin());
+    painter.rect_filled(rect, CornerRadius::ZERO, base);
+    let (cx, cy, rs) = match th.anim {
+        AnimStyle::Still => (0.5, 0.42, 0.85),
+        AnimStyle::Flow => (
+            0.5 + 0.10 * (t * 0.22).sin(),
+            0.40 + 0.08 * (t * 0.17).cos(),
+            0.82 + 0.06 * (t * 0.30).sin(),
+        ),
+        AnimStyle::Waves => (
+            0.5 + 0.26 * (t * 0.45).sin(),
+            0.42 + 0.16 * (t * 0.80 + 0.5).sin(),
+            0.80 + 0.10 * (t * 0.60).cos(),
+        ),
+        AnimStyle::Pulse => (
+            0.5,
+            0.42,
+            0.60 + 0.32 * (0.5 + 0.5 * (t * 1.5).sin()),
+        ),
+        AnimStyle::Sparkles => (
+            0.5 + 0.06 * (t * 0.12).sin(),
+            0.42 + 0.05 * (t * 0.10).cos(),
+            0.85,
+        ),
+    };
+    let c_core = lerp_color(th.c_primary, th.c_secondary, 0.5 + 0.5 * (t * 0.22).sin());
+    let center = pos2(rect.left() + w * cx, rect.top() + h * cy);
+    // Внешний мягкий ореол
+    let c_halo = lerp_color(
+        th.c_secondary,
+        th.c_tertiary,
+        0.5 + 0.5 * (t * 0.18 + 2.0).sin(),
+    );
+    soft_glow(painter, center, w * 0.95 * rs, c_halo, 0.36 * ls, rect, 34);
+    // Яркое ядро
+    let core_strength = if th.anim == AnimStyle::Pulse { 0.72 } else { 0.60 };
+    soft_glow(painter, center, w * 0.55 * rs, c_core, core_strength * ls, rect, 32);
+    // Смещённое пятно-акцент
+    let (ox, oy) = match th.anim {
+        AnimStyle::Still => (0.22, 0.78),
+        AnimStyle::Waves => (
+            0.25 + 0.35 * (t * 0.50 + 2.0).sin(),
+            0.72 + 0.18 * (t * 0.60 + 1.0).sin(),
+        ),
+        _ => (
+            0.22 + 0.12 * (t * 0.20 + 2.0).sin(),
+            0.78 + 0.10 * (t * 0.16 + 1.0).cos(),
+        ),
+    };
+    soft_glow(
+        painter,
+        pos2(rect.left() + w * ox, rect.top() + h * oy),
+        w * 0.42,
+        th.c_tertiary,
+        0.30 * ls,
+        rect,
+        28,
+    );
+    let (cnt, drift, twk) = particle_cfg(th.anim);
+    paint_particles(painter, rect, t, th, cnt, drift, twk);
+}
+
+/// Градиент «Волны»: горизонтальные волнообразные полосы-градиенты.
+fn paint_bg_waves(painter: &egui::Painter, rect: Rect, t: f32, th: &UiTheme) {
+    let w = rect.width();
+    let h = rect.height();
+    let ls = if th.light { 0.7 } else { 1.0 };
+    let base_top = lerp_color(th.bg_a[0], th.bg_b[1], 0.40);
+    let base_bot = lerp_color(th.bg_a[2], th.bg_b[2], 0.65);
+    gradient_round_rect(painter, rect, 0.0, base_top, base_top, base_bot, base_bot);
+
+    let speed = match th.anim {
+        AnimStyle::Still => 0.0,
+        AnimStyle::Flow => 0.55,
+        AnimStyle::Waves => 1.25,
+        AnimStyle::Pulse => 0.45,
+        AnimStyle::Sparkles => 0.35,
+    };
+    let pulse_amp = if th.anim == AnimStyle::Pulse { 0.40 } else { 0.0 };
+    for i in 0..5 {
+        let fi = i as f32;
+        let col = match i {
+            0 => th.c_primary,
+            1 => th.c_tertiary,
+            2 => th.c_sky,
+            3 => th.c_secondary,
+            _ => lerp_color(th.c_primary, th.c_tertiary, 0.5),
+        };
+        let base_y = 0.12 + fi * 0.19;
+        let strength = (0.035 + 0.018 * ((fi * 1.7).sin().abs()))
+            * (1.0 + pulse_amp * (t * 1.6 + fi).sin())
+            * ls;
+        let segs = 12usize;
+        for k in 0..segs {
+            let u = k as f32 / (segs - 1) as f32;
+            let x = rect.left() + w * (-0.12 + 1.24 * u + 0.05 * (t * speed * 0.35 + fi).sin());
+            let wave = (u * 4.2 + fi * 1.3 + t * speed * 1.3).sin()
+                + 0.5 * (u * 7.5 - t * speed * 0.8 + fi * 2.1).sin();
+            let y = rect.top()
+                + h * (base_y + 0.085 * wave + 0.02 * (t * speed * 0.5 + fi * 0.7).cos());
+            let r = w * (0.10 + 0.028 * ((u * 5.0 + fi + t * speed * 0.5).sin().abs()));
+            let c = lerp_color(
+                col,
+                lerp_color(col, Color32::WHITE, 0.35),
+                0.5 + 0.5 * (u * 1.4 + t * speed * 0.4 + fi).sin(),
+            );
+            soft_glow(painter, pos2(x, y), r, c, strength, rect, 14);
+        }
+    }
+    let (cnt, drift, twk) = particle_cfg(th.anim);
+    paint_particles(painter, rect, t, th, cnt, drift, twk);
 }
 
 /// Мягкое круглое свечение: много полупрозрачных кругов от внешнего к центру.
@@ -2342,22 +3462,6 @@ fn paint_ribbon(
     }
 }
 
-fn paint_particles(painter: &egui::Painter, rect: Rect, t: f32) {
-    for i in 0..16 {
-        let fi = i as f32;
-        let fx = (fi * 0.618_034 + 0.045 * (t * 0.14 + fi * 1.3).sin()).rem_euclid(1.0);
-        let fy = (fi * 0.754_878 + 0.055 * (t * 0.10 + fi * 1.9).cos()).rem_euclid(1.0);
-        let r = 1.2 + (fi * 3.71).sin().abs() * 2.0;
-        let tw = 0.5 + 0.5 * (t * 0.65 + fi * 2.1).sin();
-        let a = (14.0 + 54.0 * tw * tw) as u8;
-        painter.circle_filled(
-            pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height()),
-            r,
-            rgba(222, 226, 255, a),
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 //  «Жидкое стекло»: панели, кнопки, переключатели
 // ---------------------------------------------------------------------------
@@ -2365,6 +3469,7 @@ fn paint_particles(painter: &egui::Painter, rect: Rect, t: f32) {
 /// Стеклянная панель с фиксированной высотой; содержимое рисуется ПОВЕРХ стекла.
 fn glass_area<R>(
     ui: &mut egui::Ui,
+    th: &UiTheme,
     height: f32,
     radius: u8,
     margin: Margin,
@@ -2372,7 +3477,7 @@ fn glass_area<R>(
 ) -> R {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
-    paint_glass(ui.painter(), rect, radius);
+    paint_glass(ui.painter(), rect, radius, th);
     let inner = Rect::from_min_max(
         pos2(rect.left() + margin.left as f32, rect.top() + margin.top as f32),
         pos2(rect.right() - margin.right as f32, rect.bottom() - margin.bottom as f32),
@@ -2386,7 +3491,7 @@ fn glass_area<R>(
     add(&mut child)
 }
 
-fn paint_glass(painter: &egui::Painter, rect: Rect, radius: u8) {
+fn paint_glass(painter: &egui::Painter, rect: Rect, radius: u8, th: &UiTheme) {
     let cr = CornerRadius::same(radius);
     let rad = radius as f32;
     // Глубокая мягкая тень под панелью
@@ -2395,10 +3500,71 @@ fn paint_glass(painter: &egui::Painter, rect: Rect, radius: u8) {
             offset: [0, 12],
             blur: 30,
             spread: 0,
-            color: Color32::from_black_alpha(82),
+            color: Color32::from_black_alpha(if th.light {
+                46
+            } else if th.glass {
+                82
+            } else {
+                96
+            }),
         }
         .as_shape(rect, cr),
     );
+    if th.glass && th.light {
+        // Светлое «матовое стекло»: полупрозрачная белая панель с бликами
+        painter.rect_filled(rect, cr, rgba(255, 255, 255, 118));
+        gradient_round_rect(
+            painter,
+            rect.shrink(0.5),
+            (rad - 0.5).max(0.0),
+            rgba(255, 255, 255, 165),
+            rgba(255, 255, 255, 70),
+            rgba(255, 255, 255, 85),
+            rgba(255, 255, 255, 40),
+        );
+        painter.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, rgba(255, 255, 255, 230)),
+            StrokeKind::Inside,
+        );
+        let hl = Rect::from_min_max(
+            pos2(rect.left() + rad, rect.top() + 1.0),
+            pos2(rect.right() - rad, rect.top() + 2.4),
+        );
+        if hl.width() > 8.0 {
+            gradient_round_rect(
+                painter,
+                hl,
+                0.7,
+                rgba(255, 255, 255, 242),
+                rgba(255, 255, 255, 120),
+                rgba(255, 255, 255, 180),
+                rgba(255, 255, 255, 60),
+            );
+        }
+        return;
+    }
+    if !th.glass {
+        // Режим без стекла: плотная матовая панель в тонах темы, без бликов и прозрачности
+        painter.rect_filled(rect, cr, th.solid_card);
+        gradient_round_rect(
+            painter,
+            rect.shrink(0.5),
+            (rad - 0.5).max(0.0),
+            lighten(th.solid_card, 0.045),
+            lighten(th.solid_card, 0.015),
+            darken(th.solid_card, 0.04),
+            darken(th.solid_card, 0.09),
+        );
+        painter.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, th.solid_card_border),
+            StrokeKind::Inside,
+        );
+        return;
+    }
     // Полупрозрачная стеклянная основа
     painter.rect_filled(rect, cr, rgba(255, 255, 255, 12));
     // Объёмный градиентный блик строго по форме панели
@@ -2466,6 +3632,7 @@ fn pill_button(
     font_size: f32,
     bold: bool,
     icon: BtnIcon,
+    th: &UiTheme,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let id = ui.scope_id().with(("pill_btn", text, rect.min.x.to_bits(), rect.min.y.to_bits()));
@@ -2479,72 +3646,120 @@ fn pill_button(
     let fg;
 
     if style == BtnStyle::Primary && enabled {
-        // Сияние вокруг кнопки
+        // Сияние вокруг кнопки (в цветах темы)
         let glow_a = if hovered { 190 } else { 132 };
         painter.add(
             Shadow {
                 offset: [0, 6],
                 blur: if hovered { 30 } else { 24 },
                 spread: 1,
-                color: rgba(104, 104, 255, glow_a),
+                color: th.glow(glow_a),
             }
             .as_shape(rect, cr),
         );
-        // Градиент: сиренево-фиолетовый → синий
-        let (tl, tr, bl, br) = if pressed {
-            (
-                Color32::from_rgb(112, 90, 232),
-                Color32::from_rgb(86, 96, 236),
-                Color32::from_rgb(88, 64, 208),
-                Color32::from_rgb(52, 104, 224),
-            )
+        // Градиент акцентной кнопки из темы
+        let c = if pressed {
+            th.acc_down
         } else if hovered {
-            (
-                Color32::from_rgb(176, 144, 255),
-                Color32::from_rgb(138, 128, 255),
-                Color32::from_rgb(126, 96, 255),
-                Color32::from_rgb(82, 158, 255),
-            )
+            th.acc_hover
         } else {
-            (
-                Color32::from_rgb(160, 126, 255),
-                Color32::from_rgb(124, 108, 255),
-                Color32::from_rgb(110, 80, 250),
-                Color32::from_rgb(66, 138, 255),
-            )
+            th.acc
         };
-        gradient_round_rect(painter, rect, rad, tl, tr, bl, br);
-        // Верхний глянцевый блик
-        let gloss = Rect::from_min_max(
-            pos2(rect.left() + rad * 0.55, rect.top() + 2.0),
-            pos2(rect.right() - rad * 0.55, rect.top() + height * 0.47),
-        );
-        gradient_round_rect(
-            painter,
-            gloss,
-            gloss.height() / 2.0,
-            rgba(255, 255, 255, 92),
-            rgba(255, 255, 255, 18),
-            rgba(255, 255, 255, 10),
-            rgba(255, 255, 255, 0),
-        );
+        gradient_round_rect(painter, rect, rad, c[0], c[1], c[2], c[3]);
+        if th.glass {
+            // Верхний глянцевый блик — только в режиме «жидкое стекло»
+            let gloss = Rect::from_min_max(
+                pos2(rect.left() + rad * 0.55, rect.top() + 2.0),
+                pos2(rect.right() - rad * 0.55, rect.top() + height * 0.47),
+            );
+            gradient_round_rect(
+                painter,
+                gloss,
+                gloss.height() / 2.0,
+                rgba(255, 255, 255, 92),
+                rgba(255, 255, 255, 18),
+                rgba(255, 255, 255, 10),
+                rgba(255, 255, 255, 0),
+            );
+        }
         painter.rect_stroke(
             rect,
             cr,
-            Stroke::new(1.0, rgba(255, 255, 255, 118)),
+            Stroke::new(1.0, rgba(255, 255, 255, if th.glass { 118 } else { 70 })),
             StrokeKind::Inside,
         );
         fg = Color32::WHITE;
     } else if !enabled {
-        painter.rect_filled(rect, cr, rgba(255, 255, 255, 10));
+        if th.glass && th.light {
+            painter.rect_filled(rect, cr, rgba(255, 255, 255, 78));
+            painter.rect_stroke(
+                rect,
+                cr,
+                Stroke::new(1.0, rgba(255, 255, 255, 170)),
+                StrokeKind::Inside,
+            );
+        } else if th.glass {
+            painter.rect_filled(rect, cr, rgba(255, 255, 255, 10));
+            painter.rect_stroke(
+                rect,
+                cr,
+                Stroke::new(1.0, rgba(255, 255, 255, 30)),
+                StrokeKind::Inside,
+            );
+        } else {
+            painter.rect_filled(rect, cr, th.solid_disabled);
+            painter.rect_stroke(
+                rect,
+                cr,
+                Stroke::new(1.0, th.solid_input_border),
+                StrokeKind::Inside,
+            );
+        }
+        fg = th.soft_text(105);
+    } else if th.glass && th.light {
+        // Светлая стеклянная кнопка: белая матовая, тёмный текст
+        if hovered && !pressed {
+            painter.add(
+                Shadow {
+                    offset: [0, 3],
+                    blur: 14,
+                    spread: 0,
+                    color: Color32::from_black_alpha(36),
+                }
+                .as_shape(rect, cr),
+            );
+        }
+        let (tl, tr, bl, br) = if pressed {
+            (
+                rgba(255, 255, 255, 120),
+                rgba(255, 255, 255, 90),
+                rgba(255, 255, 255, 110),
+                rgba(255, 255, 255, 80),
+            )
+        } else if hovered {
+            (
+                rgba(255, 255, 255, 238),
+                rgba(255, 255, 255, 194),
+                rgba(255, 255, 255, 214),
+                rgba(255, 255, 255, 172),
+            )
+        } else {
+            (
+                rgba(255, 255, 255, 206),
+                rgba(255, 255, 255, 150),
+                rgba(255, 255, 255, 176),
+                rgba(255, 255, 255, 130),
+            )
+        };
+        gradient_round_rect(painter, rect, rad, tl, tr, bl, br);
         painter.rect_stroke(
             rect,
             cr,
-            Stroke::new(1.0, rgba(255, 255, 255, 30)),
+            Stroke::new(1.0, rgba(255, 255, 255, if hovered { 250 } else { 212 })),
             StrokeKind::Inside,
         );
-        fg = rgba(255, 255, 255, 100);
-    } else {
+        fg = th.text;
+    } else if th.glass {
         // Стеклянная кнопка
         if hovered && !pressed {
             painter.add(
@@ -2552,7 +3767,7 @@ fn pill_button(
                     offset: [0, 3],
                     blur: 16,
                     spread: 0,
-                    color: rgba(126, 132, 255, 88),
+                    color: th.glow(88),
                 }
                 .as_shape(rect, cr),
             );
@@ -2600,6 +3815,38 @@ fn pill_button(
             rgba(255, 255, 255, 0),
         );
         fg = Color32::WHITE;
+    } else {
+        // Плотная (не стеклянная) кнопка в тонах темы
+        let base = if pressed {
+            th.solid_btn_down
+        } else if hovered {
+            th.solid_btn_hover
+        } else {
+            th.solid_btn
+        };
+        gradient_round_rect(
+            painter,
+            rect,
+            rad,
+            lighten(base, 0.06),
+            base,
+            base,
+            darken(base, 0.07),
+        );
+        painter.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(
+                1.0,
+                if hovered {
+                    lighten(th.solid_input_border, 0.18)
+                } else {
+                    th.solid_input_border
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        fg = th.text;
     }
 
     // Содержимое: [иконка] + текст
@@ -2639,8 +3886,9 @@ fn accent_button(
     height: f32,
     font_size: f32,
     icon: BtnIcon,
+    th: &UiTheme,
 ) -> egui::Response {
-    pill_button(ui, text, BtnStyle::Primary, enabled, width, height, font_size, true, icon)
+    pill_button(ui, text, BtnStyle::Primary, enabled, width, height, font_size, true, icon, th)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2652,12 +3900,13 @@ fn glass_button(
     height: f32,
     font_size: f32,
     icon: BtnIcon,
+    th: &UiTheme,
 ) -> egui::Response {
-    pill_button(ui, text, BtnStyle::Glass, enabled, width, height, font_size, false, icon)
+    pill_button(ui, text, BtnStyle::Glass, enabled, width, height, font_size, false, icon, th)
 }
 
-/// Стеклянная кнопка-пилюля с иконкой обновления и автоматической шириной.
-fn refresh_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+/// Кнопка-пилюля с иконкой обновления и автоматической шириной.
+fn refresh_button(ui: &mut egui::Ui, text: &str, enabled: bool, th: &UiTheme) -> egui::Response {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font_regular(13.0), Color32::WHITE);
@@ -2672,7 +3921,127 @@ fn refresh_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Respons
         13.0,
         false,
         BtnIcon::Refresh,
+        th,
     )
+}
+
+/// Круглая кнопка с шестерёнкой — открывает настройки.
+fn gear_button(ui: &mut egui::Ui, size: f32, enabled: bool, th: &UiTheme) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let id = ui.scope_id().with(("gear_btn", rect.min.x.to_bits(), rect.min.y.to_bits()));
+    let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let rad = size / 2.0;
+    let cr = CornerRadius::same(rad.round() as u8);
+    let p = ui.painter();
+    let fill;
+    if !enabled {
+        fill = if th.glass && th.light {
+            rgba(255, 255, 255, 76)
+        } else if th.glass {
+            rgba(255, 255, 255, 10)
+        } else {
+            th.solid_disabled
+        };
+        p.rect_filled(rect, cr, fill);
+        let stc = if th.glass && th.light {
+            rgba(255, 255, 255, 170)
+        } else if th.glass {
+            rgba(255, 255, 255, 28)
+        } else {
+            th.solid_input_border
+        };
+        p.rect_stroke(rect, cr, Stroke::new(1.0, stc), StrokeKind::Inside);
+    } else if th.glass && th.light {
+        let (tl, tr, bl, br) = if pressed {
+            (rgba(255, 255, 255, 120), rgba(255, 255, 255, 90), rgba(255, 255, 255, 110), rgba(255, 255, 255, 80))
+        } else if hovered {
+            (rgba(255, 255, 255, 238), rgba(255, 255, 255, 194), rgba(255, 255, 255, 214), rgba(255, 255, 255, 172))
+        } else {
+            (rgba(255, 255, 255, 206), rgba(255, 255, 255, 150), rgba(255, 255, 255, 176), rgba(255, 255, 255, 130))
+        };
+        gradient_round_rect(p, rect, rad, tl, tr, bl, br);
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, rgba(255, 255, 255, if hovered { 250 } else { 212 })),
+            StrokeKind::Inside,
+        );
+    } else if th.glass {
+        if hovered && !pressed {
+            p.add(
+                Shadow {
+                    offset: [0, 3],
+                    blur: 16,
+                    spread: 0,
+                    color: th.glow(88),
+                }
+                .as_shape(rect, cr),
+            );
+        }
+        let (tl, tr, bl, br) = if pressed {
+            (rgba(255, 255, 255, 20), rgba(255, 255, 255, 12), rgba(255, 255, 255, 16), rgba(255, 255, 255, 8))
+        } else if hovered {
+            (rgba(255, 255, 255, 50), rgba(255, 255, 255, 24), rgba(255, 255, 255, 38), rgba(170, 195, 255, 16))
+        } else {
+            (rgba(255, 255, 255, 32), rgba(255, 255, 255, 12), rgba(255, 255, 255, 22), rgba(160, 190, 255, 8))
+        };
+        gradient_round_rect(p, rect, rad, tl, tr, bl, br);
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, rgba(255, 255, 255, if hovered { 112 } else { 62 })),
+            StrokeKind::Inside,
+        );
+    } else {
+        let base = if pressed {
+            th.solid_btn_down
+        } else if hovered {
+            th.solid_btn_hover
+        } else {
+            th.solid_btn
+        };
+        gradient_round_rect(p, rect, rad, lighten(base, 0.06), base, base, darken(base, 0.07));
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(
+                1.0,
+                if hovered {
+                    lighten(th.solid_input_border, 0.18)
+                } else {
+                    th.solid_input_border
+                },
+            ),
+            StrokeKind::Inside,
+        );
+    }
+    // Шестерёнка
+    let c = rect.center();
+    let col = if enabled {
+        if th.light {
+            th.text
+        } else {
+            Color32::WHITE
+        }
+    } else {
+        th.soft_text(100)
+    };
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0 + 0.2;
+        let p1 = pos2(c.x + 5.2 * a.cos(), c.y + 5.2 * a.sin());
+        let p2 = pos2(c.x + 8.1 * a.cos(), c.y + 8.1 * a.sin());
+        p.line_segment([p1, p2], Stroke::new(2.3, col));
+    }
+    p.circle_stroke(c, 5.0, Stroke::new(1.9, col));
+    p.circle_stroke(c, 1.7, Stroke::new(1.7, col));
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Настройки")
+    } else {
+        resp
+    }
 }
 
 /// Стеклянный переключатель-«чип» с круглым индикатором.
@@ -2682,6 +4051,7 @@ fn toggle_chip(
     on: &mut bool,
     enabled: bool,
     time: f32,
+    th: &UiTheme,
 ) -> egui::Response {
     let h = 30.0;
     let dot = 16.0;
@@ -2706,67 +4076,102 @@ fn toggle_chip(
     let p = ui.painter();
 
     if active {
-        let glow_a = if hovered { 150 } else { 112 } + (8.0 * (time * 2.0).sin()) as u8;
+        let glow_a = (if hovered { 150 } else { 112 } + (8.0 * (time * 2.0).sin()) as u8).min(255);
         p.add(
             Shadow {
                 offset: [0, 3],
                 blur: 16,
                 spread: 0,
-                color: rgba(114, 112, 255, glow_a),
+                color: th.glow(glow_a),
             }
             .as_shape(rect, cr),
         );
-        let (tl, tr, bl, br) = if pressed {
-            (
-                Color32::from_rgb(110, 88, 228),
-                Color32::from_rgb(86, 94, 230),
-                Color32::from_rgb(88, 64, 210),
-                Color32::from_rgb(54, 106, 226),
-            )
+        let c = if pressed {
+            th.acc_down
         } else if hovered {
-            (
-                Color32::from_rgb(156, 124, 255),
-                Color32::from_rgb(122, 108, 255),
-                Color32::from_rgb(114, 84, 252),
-                Color32::from_rgb(70, 144, 255),
-            )
+            th.acc_hover
         } else {
-            (
-                Color32::from_rgb(142, 110, 252),
-                Color32::from_rgb(108, 96, 246),
-                Color32::from_rgb(100, 72, 238),
-                Color32::from_rgb(60, 128, 250),
-            )
+            th.acc
         };
-        gradient_round_rect(p, rect, rad, tl, tr, bl, br);
-        let gloss = Rect::from_min_max(
-            pos2(rect.left() + 7.0, rect.top() + 1.5),
-            pos2(rect.right() - 7.0, rect.top() + h * 0.46),
-        );
-        gradient_round_rect(
-            p,
-            gloss,
-            gloss.height() / 2.0,
-            rgba(255, 255, 255, 88),
-            rgba(255, 255, 255, 16),
-            rgba(255, 255, 255, 10),
-            rgba(255, 255, 255, 0),
-        );
+        gradient_round_rect(p, rect, rad, c[0], c[1], c[2], c[3]);
+        if th.glass {
+            let gloss = Rect::from_min_max(
+                pos2(rect.left() + 7.0, rect.top() + 1.5),
+                pos2(rect.right() - 7.0, rect.top() + h * 0.46),
+            );
+            gradient_round_rect(
+                p,
+                gloss,
+                gloss.height() / 2.0,
+                rgba(255, 255, 255, 88),
+                rgba(255, 255, 255, 16),
+                rgba(255, 255, 255, 10),
+                rgba(255, 255, 255, 0),
+            );
+        }
         p.rect_stroke(
             rect,
             cr,
-            Stroke::new(1.0, rgba(255, 255, 255, 132)),
+            Stroke::new(1.0, rgba(255, 255, 255, if th.glass { 132 } else { 80 })),
             StrokeKind::Inside,
         );
     } else if !enabled {
-        p.rect_filled(rect, cr, rgba(255, 255, 255, 7));
+        if th.glass && th.light {
+            p.rect_filled(rect, cr, rgba(255, 255, 255, 66));
+            p.rect_stroke(
+                rect,
+                cr,
+                Stroke::new(1.0, rgba(255, 255, 255, 150)),
+                StrokeKind::Inside,
+            );
+        } else if th.glass {
+            p.rect_filled(rect, cr, rgba(255, 255, 255, 7));
+            p.rect_stroke(
+                rect,
+                cr,
+                Stroke::new(1.0, rgba(255, 255, 255, 28)),
+                StrokeKind::Inside,
+            );
+        } else {
+            p.rect_filled(rect, cr, th.solid_disabled);
+            p.rect_stroke(
+                rect,
+                cr,
+                Stroke::new(1.0, th.solid_input_border),
+                StrokeKind::Inside,
+            );
+        }
+    } else if th.glass && th.light {
+        let (tl, tr, bl, br) = if pressed {
+            (
+                rgba(255, 255, 255, 120),
+                rgba(255, 255, 255, 90),
+                rgba(255, 255, 255, 110),
+                rgba(255, 255, 255, 80),
+            )
+        } else if hovered {
+            (
+                rgba(255, 255, 255, 238),
+                rgba(255, 255, 255, 194),
+                rgba(255, 255, 255, 214),
+                rgba(255, 255, 255, 172),
+            )
+        } else {
+            (
+                rgba(255, 255, 255, 206),
+                rgba(255, 255, 255, 150),
+                rgba(255, 255, 255, 176),
+                rgba(255, 255, 255, 130),
+            )
+        };
+        gradient_round_rect(p, rect, rad, tl, tr, bl, br);
         p.rect_stroke(
             rect,
             cr,
-            Stroke::new(1.0, rgba(255, 255, 255, 28)),
+            Stroke::new(1.0, rgba(255, 255, 255, if hovered { 250 } else { 212 })),
             StrokeKind::Inside,
         );
-    } else {
+    } else if th.glass {
         let (tl, tr, bl, br) = if pressed {
             (
                 rgba(255, 255, 255, 18),
@@ -2809,14 +4214,42 @@ fn toggle_chip(
             rgba(255, 255, 255, 16),
             rgba(255, 255, 255, 0),
         );
+    } else {
+        let base = if pressed {
+            th.solid_btn_down
+        } else if hovered {
+            th.solid_btn_hover
+        } else {
+            th.solid_btn
+        };
+        gradient_round_rect(p, rect, rad, lighten(base, 0.06), base, base, darken(base, 0.07));
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(
+                1.0,
+                if hovered {
+                    lighten(th.solid_input_border, 0.18)
+                } else {
+                    th.solid_input_border
+                },
+            ),
+            StrokeKind::Inside,
+        );
     }
 
     // Круглый индикатор
     let c = pos2(rect.left() + pad_l + dot / 2.0, rect.center().y);
-    let ring = if enabled {
-        rgba(255, 255, 255, 185)
+    let ring = if active {
+        rgba(255, 255, 255, 190)
+    } else if enabled {
+        if th.light {
+            th.soft_text(165)
+        } else {
+            rgba(255, 255, 255, 185)
+        }
     } else {
-        rgba(255, 255, 255, 70)
+        th.soft_text(70)
     };
     p.circle_stroke(c, dot / 2.0 - 0.7, Stroke::new(1.4, ring));
     if active {
@@ -2825,9 +4258,11 @@ fn toggle_chip(
 
     // Текст
     let text_col = if !enabled {
-        rgba(255, 255, 255, 95)
-    } else {
+        th.soft_text(95)
+    } else if active || !th.light {
         Color32::from_rgb(246, 243, 255)
+    } else {
+        th.text
     };
     let galley = p.layout_no_wrap(text.to_owned(), font_regular(13.5), text_col);
     let tx = rect.left() + pad_l + dot + gap;
@@ -2930,25 +4365,29 @@ struct QueueRow {
 }
 
 /// Круговой индикатор состояния элемента очереди.
+#[allow(clippy::too_many_arguments)]
 fn paint_queue_indicator(
     ui: &mut egui::Ui,
     status: QueueStatus,
     percent: f32,
     cancelled_now: bool,
     time: f32,
+    th: &UiTheme,
 ) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
     let p = ui.painter_at(rect);
     let c = rect.center();
     match status {
         QueueStatus::Pending => {
-            let col = rgba(222, 216, 250, 165);
+            let col = th.soft_text(170);
             p.circle_stroke(c, 5.6, Stroke::new(1.6, col));
             p.circle_filled(c, 1.9, col);
         }
         QueueStatus::Running => {
             let col = if cancelled_now {
                 STATUS_WARN
+            } else if th.light {
+                th.c_primary
             } else {
                 Color32::from_rgb(160, 186, 255)
             };
@@ -2969,7 +4408,7 @@ fn paint_queue_indicator(
                     CornerRadius::same(6),
                 ),
             );
-            p.circle_stroke(c, 6.0, Stroke::new(2.0, rgba(255, 255, 255, 46)));
+            p.circle_stroke(c, 6.0, Stroke::new(2.0, th.soft_text(48)));
             let start = -std::f32::consts::FRAC_PI_2;
             let frac = if cancelled_now {
                 0.25
@@ -3015,7 +4454,7 @@ fn paint_queue_indicator(
 }
 
 /// Маленькая круглая кнопка «×» для удаления элемента из очереди.
-fn mini_close_button(ui: &mut egui::Ui, size: f32) -> egui::Response {
+fn mini_close_button(ui: &mut egui::Ui, size: f32, tip: &str, th: &UiTheme) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let id = ui.scope_id().with(("queue_rm", rect.min.x.to_bits(), rect.min.y.to_bits()));
     let resp = ui.interact(rect, id, Sense::click());
@@ -3033,14 +4472,154 @@ fn mini_close_button(ui: &mut egui::Ui, size: f32) -> egui::Response {
     let col = if hovered {
         Color32::from_rgb(255, 205, 212)
     } else {
-        rgba(226, 220, 248, 170)
+        th.soft_text(175)
     };
     let d = size * 0.19;
     let s = Stroke::new(1.6, col);
     p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], s);
     p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], s);
     resp.on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Убрать из очереди")
+        .on_hover_text(tip.to_string())
+}
+
+/// Кнопка выбора цветовой темы в настройках: градиентный образец + название + галочка.
+fn theme_swatch_button(ui: &mut egui::Ui, idx: usize, selected: bool, th: &UiTheme) -> egui::Response {
+    let preset = &THEME_PRESETS[idx];
+    let sw = UiTheme::new(idx, th.glass, th.gradient, th.anim);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(212.0, 36.0), Sense::hover());
+    let id = ui.scope_id().with(("theme_sw", idx, rect.min.x.to_bits(), rect.min.y.to_bits()));
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = resp.hovered();
+    let cr = CornerRadius::same(10);
+    let p = ui.painter();
+    if th.glass && !th.light {
+        let a = if selected {
+            34
+        } else if hovered {
+            26
+        } else {
+            12
+        };
+        p.rect_filled(rect, cr, rgba(255, 255, 255, a));
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(
+                if selected { 1.6 } else { 1.0 },
+                rgba(
+                    255,
+                    255,
+                    255,
+                    if selected {
+                        160
+                    } else if hovered {
+                        90
+                    } else {
+                        46
+                    },
+                ),
+            ),
+            StrokeKind::Inside,
+        );
+    } else if th.glass && th.light {
+        // Светлое стекло: белая матовая плашка, тёмный текст
+        let a = if selected {
+            235
+        } else if hovered {
+            205
+        } else {
+            150
+        };
+        p.rect_filled(rect, cr, rgba(255, 255, 255, a));
+        let sc = sw_primary(idx);
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(
+                if selected { 1.8 } else { 1.0 },
+                if selected {
+                    sc
+                } else if hovered {
+                    rgba(255, 255, 255, 250)
+                } else {
+                    rgba(255, 255, 255, 200)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+    } else {
+        let base = if selected {
+            lighten(sw.solid_btn, 0.12)
+        } else if hovered {
+            sw.solid_btn_hover
+        } else {
+            sw.solid_btn
+        };
+        p.rect_filled(rect, cr, base);
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(
+                if selected { 1.8 } else { 1.0 },
+                if selected {
+                    lighten(sw_primary(idx), 0.25)
+                } else if hovered {
+                    lighten(sw.solid_input_border, 0.2)
+                } else {
+                    sw.solid_input_border
+                },
+            ),
+            StrokeKind::Inside,
+        );
+    }
+    // Градиентный образец цвета
+    let sw_rect = Rect::from_min_size(
+        pos2(rect.left() + 8.0, rect.center().y - 11.0),
+        Vec2::splat(22.0),
+    );
+    gradient_round_rect(p, sw_rect, 8.0, sw.acc[0], sw.acc[1], sw.acc[2], sw.acc[3]);
+    p.rect_stroke(
+        sw_rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, rgba(255, 255, 255, 120)),
+        StrokeKind::Inside,
+    );
+    // Название темы
+    let text_col = if th.light {
+        if preset.kind == ThemeKind::White {
+            // подпись «Белый» — на светлой плашке используем тёмный текст
+            th.text
+        } else {
+            th.text
+        }
+    } else {
+        Color32::from_rgb(246, 243, 255)
+    };
+    let galley = p.layout_no_wrap(preset.name.to_string(), font_regular(13.5), text_col);
+    p.galley(
+        pos2(sw_rect.right() + 9.0, rect.center().y - galley.size().y / 2.0).round(),
+        galley,
+        text_col,
+    );
+    // Галочка у выбранной темы
+    if selected {
+        let c = pos2(rect.right() - 17.0, rect.center().y);
+        p.circle_filled(c, 8.0, sw_primary(idx));
+        p.add(egui::Shape::line(
+            vec![
+                pos2(c.x - 3.3, c.y + 0.2),
+                pos2(c.x - 0.8, c.y + 2.6),
+                pos2(c.x + 3.5, c.y - 2.0),
+            ],
+            Stroke::new(1.7, Color32::WHITE),
+        ));
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn sw_primary(idx: usize) -> Color32 {
+    let p = THEME_PRESETS[idx.min(THEME_PRESETS.len() - 1)];
+    hsv(p.h1, 0.63, 1.0)
 }
 
 fn paint_status_dot(ui: &mut egui::Ui, color: Color32, pulse: f32) {
@@ -3066,9 +4645,9 @@ fn paint_status_dot(ui: &mut egui::Ui, color: Color32, pulse: f32) {
     );
 }
 
-fn field_label(ui: &mut egui::Ui, text: &str, width: f32) {
+fn field_label(ui: &mut egui::Ui, th: &UiTheme, text: &str, width: f32) {
     ui.allocate_ui_with_layout(Vec2::new(width, 30.0), Layout::left_to_right(Align::Center), |ui| {
-        ui.add(Label::new(RichText::new(text).font(font_regular(14.0)).color(MUTED)));
+        ui.add(Label::new(RichText::new(text).font(font_regular(14.0)).color(th.muted)));
     });
 }
 
@@ -3096,14 +4675,14 @@ fn draw_refresh_icon(painter: &egui::Painter, c: Pos2, r: f32, color: Color32) {
     painter.add(egui::Shape::convex_polygon(vec![tip, b1, b2], color, Stroke::NONE));
 }
 
-fn paint_search_icon(ui: &mut egui::Ui, size: f32, bright: bool) {
+fn paint_search_icon(ui: &mut egui::Ui, size: f32, bright: bool, th: &UiTheme) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let p = ui.painter_at(rect);
     let c = pos2(rect.left() + size * 0.42, rect.center().y - size * 0.06);
     let col = if bright {
-        rgba(222, 216, 250, 230)
+        th.soft_text(230)
     } else {
-        rgba(222, 216, 250, 130)
+        th.soft_text(130)
     };
     p.circle_stroke(c, size * 0.28, Stroke::new(1.6, col));
     p.line_segment(
@@ -3115,17 +4694,17 @@ fn paint_search_icon(ui: &mut egui::Ui, size: f32, bright: bool) {
     );
 }
 
-fn paint_logo(ui: &mut egui::Ui, tex: &egui::TextureHandle, size: f32) {
+fn paint_logo(ui: &mut egui::Ui, tex: &egui::TextureHandle, size: f32, th: &UiTheme) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let painter = ui.painter();
-    // Мягкое цветное свечение позади иконки
+    // Мягкое цветное свечение позади иконки (в цветах темы)
     let core = rect.shrink(size * 0.06);
     painter.add(
         Shadow {
             offset: [0, 4],
             blur: 22,
             spread: 2,
-            color: rgba(104, 116, 255, 140),
+            color: th.glow(if th.light { 90 } else { 140 }),
         }
         .as_shape(core, CornerRadius::same((size * 0.30).round() as u8)),
     );
@@ -3137,18 +4716,36 @@ fn paint_logo(ui: &mut egui::Ui, tex: &egui::TextureHandle, size: f32) {
     );
 }
 
-fn paint_progress(ui: &mut egui::Ui, fraction: f32, marquee: bool, time: f32) {
+fn paint_progress(ui: &mut egui::Ui, fraction: f32, marquee: bool, time: f32, th: &UiTheme) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::hover());
     let p = ui.painter();
     let cr = CornerRadius::same(7);
-    p.rect_filled(rect, cr, rgba(255, 255, 255, 16));
-    p.rect_stroke(
-        rect,
-        cr,
-        Stroke::new(1.0, rgba(255, 255, 255, 42)),
-        StrokeKind::Inside,
-    );
+    if th.glass && th.light {
+        p.rect_filled(rect, cr, th.soft_text(26));
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, th.soft_text(48)),
+            StrokeKind::Inside,
+        );
+    } else if th.glass {
+        p.rect_filled(rect, cr, rgba(255, 255, 255, 16));
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, rgba(255, 255, 255, 42)),
+            StrokeKind::Inside,
+        );
+    } else {
+        p.rect_filled(rect, cr, th.solid_track);
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, th.solid_input_border),
+            StrokeKind::Inside,
+        );
+    }
 
     let draw_fill = |r: Rect| {
         if r.width() <= 1.0 {
@@ -3161,35 +4758,29 @@ fn paint_progress(ui: &mut egui::Ui, fraction: f32, marquee: bool, time: f32) {
                 offset: [0, 0],
                 blur: 16,
                 spread: 1,
-                color: rgba(106, 124, 255, 170),
+                color: th.glow(170),
             }
             .as_shape(r, c),
         );
-        // Переливающийся градиент: сирень → лазурь
-        gradient_round_rect(
-            p,
-            r,
-            rad,
-            Color32::from_rgb(172, 134, 255),
-            Color32::from_rgb(74, 194, 255),
-            Color32::from_rgb(126, 88, 250),
-            Color32::from_rgb(56, 152, 255),
-        );
-        // Верхняя «жидкая» полоска блика
-        let gloss = Rect::from_min_max(
-            pos2(r.left() + 2.5, r.top() + 1.2),
-            pos2(r.right() - 2.5, r.top() + r.height() * 0.52),
-        );
-        if gloss.width() > 3.0 {
-            gradient_round_rect(
-                p,
-                gloss,
-                gloss.height() / 2.0,
-                rgba(255, 255, 255, 100),
-                rgba(255, 255, 255, 44),
-                rgba(255, 255, 255, 18),
-                rgba(255, 255, 255, 0),
+        // Переливающийся градиент в цветах темы
+        gradient_round_rect(p, r, rad, th.prog[0], th.prog[1], th.prog[2], th.prog[3]);
+        if th.glass {
+            // Верхняя «жидкая» полоска блика
+            let gloss = Rect::from_min_max(
+                pos2(r.left() + 2.5, r.top() + 1.2),
+                pos2(r.right() - 2.5, r.top() + r.height() * 0.52),
             );
+            if gloss.width() > 3.0 {
+                gradient_round_rect(
+                    p,
+                    gloss,
+                    gloss.height() / 2.0,
+                    rgba(255, 255, 255, 100),
+                    rgba(255, 255, 255, 44),
+                    rgba(255, 255, 255, 18),
+                    rgba(255, 255, 255, 0),
+                );
+            }
         }
     };
 
@@ -3255,7 +4846,7 @@ fn add_light(col: &mut [f32; 3], light: [f32; 3], w: f32) {
 
 /// Рисует иконку «жидкое стекло»: переливающийся сквиркл с бликами и символом «play».
 /// Возвращает RGBA (непредумноженный альфа), размер size×size.
-fn render_logo_rgba(size: usize) -> Vec<u8> {
+fn render_logo_rgba(size: usize, th: &UiTheme) -> Vec<u8> {
     let s = size as f32;
     let mut out = vec![0u8; size * size * 4];
     let sub = 4usize;
@@ -3331,12 +4922,15 @@ fn render_logo_rgba(size: usize) -> Vec<u8> {
         d <= tri_r
     };
 
-    // Палитра стекла
-    let violet = [140.0f32, 100.0, 255.0];
-    let blue = [56.0, 140.0, 255.0];
-    let pink = [196.0, 86.0, 255.0];
-    let cyan = [70.0, 196.0, 255.0];
+    // Палитра стекла из выбранной темы — иконка перекрашивается вместе с фоном
+    let c3 = |c: Color32| [c.r() as f32, c.g() as f32, c.b() as f32];
+    let violet = c3(th.c_primary);
+    let blue = c3(th.c_secondary);
+    let pink = c3(th.c_tertiary);
+    let cyan = c3(th.c_sky);
     let white = [255.0f32, 255.0, 255.0];
+    let glow_cyan = c3(lighten(th.c_sky, 0.25));
+    let glow_pink = c3(lighten(th.c_tertiary, 0.18));
 
     for y in 0..size {
         for x in 0..size {
@@ -3374,8 +4968,8 @@ fn render_logo_rgba(size: usize) -> Vec<u8> {
                     };
                     add_light(&mut col, white, blob(0.26, 0.19, 0.44) * 0.50);
                     add_light(&mut col, white, blob(0.75, 0.81, 0.34) * 0.14);
-                    add_light(&mut col, [86.0, 214.0, 255.0], blob(0.15, 0.87, 0.48) * 0.42);
-                    add_light(&mut col, [216.0, 112.0, 255.0], blob(0.87, 0.60, 0.44) * 0.36);
+                    add_light(&mut col, glow_cyan, blob(0.15, 0.87, 0.48) * 0.42);
+                    add_light(&mut col, glow_pink, blob(0.87, 0.60, 0.44) * 0.36);
                     add_light(&mut col, white, blob(0.72, 0.14, 0.17) * 0.32);
 
                     // Светящийся ободок по кромке (ярче сверху-слева)
@@ -3430,10 +5024,10 @@ fn render_logo_rgba(size: usize) -> Vec<u8> {
     out
 }
 
-fn make_icon() -> egui::IconData {
+fn make_icon(th: &UiTheme) -> egui::IconData {
     let size = 128usize;
     egui::IconData {
-        rgba: render_logo_rgba(size),
+        rgba: render_logo_rgba(size, th),
         width: size as u32,
         height: size as u32,
     }
@@ -3486,7 +5080,7 @@ fn setup_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn setup_style(ctx: &egui::Context) {
+fn setup_style(ctx: &egui::Context, th: &UiTheme) {
     ctx.set_theme(egui::ThemePreference::Dark);
 
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
@@ -3506,17 +5100,27 @@ fn setup_style(ctx: &egui::Context) {
     style.spacing.menu_margin = Margin::same(6);
     style.spacing.window_margin = Margin::same(18);
 
+    let glass = th.glass;
+    let sel = th.c_primary;
     let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(13, 11, 40);
-    v.window_fill = rgba(28, 22, 68, 250);
-    v.extreme_bg_color = rgba(255, 255, 255, 12);
-    v.faint_bg_color = rgba(255, 255, 255, 8);
-    v.override_text_color = Some(TEXT);
-    v.hyperlink_color = MUTED;
-    v.selection.bg_fill = rgba(120, 96, 255, 130);
-    v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(206, 190, 255));
+    v.panel_fill = th.clear;
+    v.window_fill = th.modal_bg;
+    v.extreme_bg_color = if glass {
+        rgba(255, 255, 255, 12)
+    } else {
+        th.solid_input
+    };
+    v.faint_bg_color = if glass {
+        rgba(255, 255, 255, 8)
+    } else {
+        th.solid_btn
+    };
+    v.override_text_color = Some(th.text);
+    v.hyperlink_color = th.muted;
+    v.selection.bg_fill = rgba(sel.r(), sel.g(), sel.b(), 140);
+    v.selection.stroke = Stroke::new(1.0, lighten(sel, 0.55));
     v.window_corner_radius = CornerRadius::same(18);
-    v.window_stroke = Stroke::new(1.0, rgba(255, 255, 255, 66));
+    v.window_stroke = Stroke::new(1.0, th.modal_stroke);
     v.window_shadow = Shadow {
         offset: [0, 10],
         blur: 32,
@@ -3533,33 +5137,61 @@ fn setup_style(ctx: &egui::Context) {
     w.active.corner_radius = r;
     w.open.corner_radius = r;
 
-    w.noninteractive.bg_fill = rgba(255, 255, 255, 12);
-    w.noninteractive.weak_bg_fill = rgba(255, 255, 255, 12);
-    w.noninteractive.bg_stroke = Stroke::new(1.0, rgba(255, 255, 255, 42));
-    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    let white = |a: u8| rgba(255, 255, 255, a);
+    w.noninteractive.bg_fill = if glass { white(12) } else { th.solid_card };
+    w.noninteractive.weak_bg_fill = if glass { white(12) } else { th.solid_card };
+    w.noninteractive.bg_stroke = Stroke::new(
+        1.0,
+        if glass { white(42) } else { th.solid_card_border },
+    );
+    w.noninteractive.fg_stroke = Stroke::new(1.0, th.text);
 
-    w.inactive.bg_fill = rgba(255, 255, 255, 18);
-    w.inactive.weak_bg_fill = rgba(255, 255, 255, 18);
-    w.inactive.bg_stroke = Stroke::new(1.0, rgba(255, 255, 255, 62));
-    w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.inactive.bg_fill = if glass { white(18) } else { th.solid_btn };
+    w.inactive.weak_bg_fill = if glass { white(18) } else { th.solid_btn };
+    w.inactive.bg_stroke = Stroke::new(
+        1.0,
+        if glass { white(62) } else { th.solid_input_border },
+    );
+    w.inactive.fg_stroke = Stroke::new(1.0, th.text);
     w.inactive.expansion = 0.0;
 
-    w.hovered.bg_fill = rgba(255, 255, 255, 36);
-    w.hovered.weak_bg_fill = rgba(255, 255, 255, 36);
-    w.hovered.bg_stroke = Stroke::new(1.0, rgba(255, 255, 255, 120));
-    w.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    w.hovered.bg_fill = if glass { white(36) } else { th.solid_btn_hover };
+    w.hovered.weak_bg_fill = if glass { white(36) } else { th.solid_btn_hover };
+    w.hovered.bg_stroke = Stroke::new(
+        1.0,
+        if glass {
+            white(120)
+        } else {
+            lighten(th.solid_input_border, 0.18)
+        },
+    );
+    w.hovered.fg_stroke = Stroke::new(1.0, th.text);
     w.hovered.expansion = 0.0;
 
-    w.active.bg_fill = rgba(255, 255, 255, 14);
-    w.active.weak_bg_fill = rgba(255, 255, 255, 14);
-    w.active.bg_stroke = Stroke::new(1.0, rgba(255, 255, 255, 130));
-    w.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    w.active.bg_fill = if glass { white(14) } else { th.solid_btn_down };
+    w.active.weak_bg_fill = if glass { white(14) } else { th.solid_btn_down };
+    w.active.bg_stroke = Stroke::new(
+        1.0,
+        if glass {
+            white(130)
+        } else {
+            lighten(th.solid_input_border, 0.10)
+        },
+    );
+    w.active.fg_stroke = Stroke::new(1.0, th.text);
     w.active.expansion = 0.0;
 
-    w.open.bg_fill = rgba(255, 255, 255, 34);
-    w.open.weak_bg_fill = rgba(255, 255, 255, 34);
-    w.open.bg_stroke = Stroke::new(1.0, rgba(255, 255, 255, 110));
-    w.open.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    w.open.bg_fill = if glass { white(34) } else { th.solid_btn_hover };
+    w.open.weak_bg_fill = if glass { white(34) } else { th.solid_btn_hover };
+    w.open.bg_stroke = Stroke::new(
+        1.0,
+        if glass {
+            white(110)
+        } else {
+            lighten(th.solid_input_border, 0.15)
+        },
+    );
+    w.open.fg_stroke = Stroke::new(1.0, th.text);
 
     style.visuals = v.clone();
     ctx.set_visuals_of(egui::Theme::Dark, v.clone());
@@ -3578,8 +5210,15 @@ fn main() -> eframe::Result {
     let raw_args: Vec<String> = std::env::args().collect();
     if let Some(i) = raw_args.iter().position(|a| a == "--export-icon") {
         if let Some(path) = raw_args.get(i + 1) {
+            // Необязательный второй аргумент — индекс темы (0..6)
+            let theme_idx = raw_args
+                .get(i + 2)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(THEME_PRESETS.len() - 1);
+            let th = UiTheme::new(theme_idx, true, GradientStyle::Aurora, AnimStyle::Flow);
             let size = 256usize;
-            let rgba = render_logo_rgba(size);
+            let rgba = render_logo_rgba(size, &th);
             if let Some(img) = image::RgbaImage::from_raw(size as u32, size as u32, rgba) {
                 let _ = img.save(path);
             }
@@ -3588,6 +5227,7 @@ fn main() -> eframe::Result {
     }
 
     let paths = AppPaths::detect();
+    let default_theme = UiTheme::new(0, true, GradientStyle::Aurora, AnimStyle::Flow);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([WIN_W, WIN_H])
@@ -3596,7 +5236,7 @@ fn main() -> eframe::Result {
             .with_resizable(false)
             .with_maximize_button(false)
             .with_title(APP_TITLE)
-            .with_icon(make_icon()),
+            .with_icon(make_icon(&default_theme)),
         centered: true,
         // Частота кадров и так ограничена нашим таймером (~30 к/с). Отключаем vsync,
         // чтобы окно не подвисало в swap_buffers, если оно открылось позади других окон.
