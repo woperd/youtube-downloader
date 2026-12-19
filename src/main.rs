@@ -296,6 +296,8 @@ struct App {
     cancel_at: Option<Instant>,
     allow_close: bool,
     show_close_confirm: bool,
+    /// Диалог подтверждения загрузки компонентов при первом запуске
+    show_deps_confirm: bool,
     last_output_file: String,
 
     // Снимок окна для автотестов (--screenshot)
@@ -368,6 +370,7 @@ impl App {
             cancel_at: cli.cancel_after.map(|s| Instant::now() + Duration::from_secs(s)),
             allow_close: false,
             show_close_confirm: false,
+            show_deps_confirm: false,
             last_output_file: String::new(),
             screenshot_at: cli.screenshot.as_ref().map(|_| {
                 Instant::now() + Duration::from_millis(cli.screenshot_delay_ms.unwrap_or(3000))
@@ -417,7 +420,22 @@ impl App {
         if app.deps_ready {
             app.set_status("Готов к работе.", StatusKind::Normal);
         } else {
-            app.start_deps(false);
+            // При обычном запуске (двойной щелчок по exe) ничего не скачиваем без
+            // согласия пользователя — показываем диалог подтверждения. В режиме
+            // командной строки (автоматизация/тесты) компоненты ставятся сразу.
+            let automated = cli.url.is_some()
+                || cli.auto_download
+                || !cli.queue_urls.is_empty()
+                || app.result_file.is_some();
+            if automated {
+                app.start_deps(false);
+            } else {
+                app.show_deps_confirm = true;
+                app.set_status(
+                    "Требуется загрузка компонентов (~150 МБ) — подтвердите в диалоге.",
+                    StatusKind::Warn,
+                );
+            }
         }
         app
     }
@@ -1622,6 +1640,102 @@ impl App {
         }
     }
 
+    /// Диалог первого запуска: спрашиваем разрешение, прежде чем что-либо скачивать.
+    #[allow(deprecated)]
+    fn draw_deps_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_deps_confirm {
+            return;
+        }
+        let screen = ctx.viewport_rect();
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("deps_modal_dim"));
+        ctx.layer_painter(layer)
+            .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(130));
+
+        let mut action: Option<bool> = None; // true — скачать, false — выйти
+        egui::Window::new("deps_confirm")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(32, 26, 74, 252))
+                    .stroke(Stroke::new(1.0, rgba(255, 255, 255, 78)))
+                    .corner_radius(20)
+                    .inner_margin(Margin::same(20))
+                    .shadow(Shadow {
+                        offset: [0, 12],
+                        blur: 38,
+                        spread: 0,
+                        color: Color32::from_black_alpha(130),
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(430.0);
+                ui.label(
+                    RichText::new("Первый запуск")
+                        .font(font_bold(18.0))
+                        .color(Color32::WHITE),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Для работы программе нужно скачать компоненты (около 150 МБ): yt-dlp, FFmpeg и Deno.",
+                    )
+                    .font(font_regular(14.0))
+                    .color(TEXT),
+                );
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(
+                        "Они сохранятся в папку bin рядом с программой — в систему ничего не устанавливается. Нужен доступ в интернет.",
+                    )
+                    .font(font_regular(13.0))
+                    .color(MUTED),
+                );
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Скачать компоненты и продолжить?")
+                        .font(font_regular(14.0))
+                        .color(TEXT),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if accent_button(
+                        ui,
+                        "Скачать и продолжить",
+                        true,
+                        214.0,
+                        40.0,
+                        14.0,
+                        BtnIcon::Download,
+                    )
+                    .clicked()
+                    {
+                        action = Some(true);
+                    }
+                    ui.add_space(4.0);
+                    if glass_button(ui, "Выход", true, 112.0, 40.0, 14.0, BtnIcon::None).clicked() {
+                        action = Some(false);
+                    }
+                });
+            });
+
+        match action {
+            Some(true) => {
+                self.show_deps_confirm = false;
+                self.start_deps(false);
+            }
+            Some(false) => {
+                self.show_deps_confirm = false;
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            None => {}
+        }
+    }
+
     /// Панель очереди: список добавленных видео с прогрессом и управлением.
     fn draw_queue(&mut self, ui: &mut egui::Ui, time: f32) {
         // Живой прогресс активного элемента очереди
@@ -1957,6 +2071,7 @@ impl eframe::App for App {
         );
 
         self.draw_close_modal(&ctx);
+        self.draw_deps_modal(&ctx);
         self.schedule_repaint(&ctx);
     }
 
