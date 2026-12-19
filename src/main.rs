@@ -22,11 +22,11 @@ use std::time::{Duration, Instant};
 
 const APP_TITLE: &str = "Скачать видео с YouTube";
 /// Размер окна по умолчанию (его можно свободно менять и разворачивать)
-const WIN_W: f32 = 1100.0;
-const WIN_H: f32 = 930.0;
+const WIN_W: f32 = 1300.0;
+const WIN_H: f32 = 742.0;
 /// Минимальный размер окна, при котором интерфейс помещается без обрезки
-const MIN_W: f32 = 860.0;
-const MIN_H: f32 = 794.0;
+const MIN_W: f32 = 920.0;
+const MIN_H: f32 = 702.0;
 const PAD_X: i8 = 24;
 const PAD_TOP: f32 = 16.0;
 const PAD_BOTTOM: f32 = 14.0;
@@ -1791,7 +1791,7 @@ impl App {
                 });
             },
         );
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // ---- Строка ссылки (стеклянная «пилюля») ----
         glass_area(ui, &th, 50.0, 25, Margin::symmetric(14, 7), |ui| {
@@ -1840,26 +1840,26 @@ impl App {
                 },
             );
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // ---- Карточка видео ----
-        glass_area(ui, &th, 120.0, 20, Margin::symmetric(10, 10), |ui| {
+        glass_area(ui, &th, 108.0, 20, Margin::symmetric(10, 8), |ui| {
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), ui.available_height()),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     let (rect, pic_resp) =
-                        ui.allocate_exact_size(Vec2::new(178.0, 100.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(156.0, 88.0), Sense::click());
                     let pic_resp = pic_resp.on_hover_cursor(CursorIcon::PointingHand);
                     if pic_resp.clicked() {
                         retry_clicked = true;
                     }
                     let p = ui.painter_at(rect);
-                    let cr = CornerRadius::same(13);
+                    let cr = CornerRadius::same(12);
                     gradient_round_rect(
                         &p,
                         rect,
-                        13.0,
+                        12.0,
                         th.thumb_bg[0],
                         th.thumb_bg[1],
                         th.thumb_bg[2],
@@ -1921,10 +1921,10 @@ impl App {
 
                     ui.add_space(14.0);
                     ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 100.0),
+                        Vec2::new(ui.available_width(), 88.0),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            ui.add_space(22.0);
+                            ui.add_space(17.0);
                             let r = ui
                                 .add(
                                     Label::new(
@@ -1941,7 +1941,7 @@ impl App {
                             if r.clicked() {
                                 retry_clicked = true;
                             }
-                            ui.add_space(7.0);
+                            ui.add_space(5.0);
                             let r = ui
                                 .add(
                                     Label::new(
@@ -1959,10 +1959,10 @@ impl App {
                 },
             );
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // ---- Параметры ----
-        glass_area(ui, &th, 98.0, 20, Margin::symmetric(14, 11), |ui| {
+        glass_area(ui, &th, 92.0, 20, Margin::symmetric(14, 9), |ui| {
             // Качество + переключатели
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), 32.0),
@@ -2016,10 +2016,10 @@ impl App {
                     );
                 },
             );
-            ui.add_space(6.0);
+            ui.add_space(5.0);
             // Папка
             ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 34.0),
+                Vec2::new(ui.available_width(), 33.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     field_label(ui, &th, "Папка", 62.0);
@@ -2069,7 +2069,7 @@ impl App {
                 },
             );
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // ---- Кнопки действий и статус ----
         ui.allocate_ui_with_layout(
@@ -2173,18 +2173,18 @@ impl App {
                 );
             },
         );
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // ---- Прогресс ----
         paint_progress(ui, self.progress_fraction(), self.is_marquee(), time, &th);
 
         // ---- Очередь скачивания ----
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         self.draw_queue(ui, time);
 
         // ---- Журнал (занимает всё оставшееся место и растёт вместе с окном) ----
-        ui.add_space(10.0);
-        let log_h = ui.available_height().max(174.0);
+        ui.add_space(8.0);
+        let log_h = ui.available_height().max(130.0);
         glass_area(ui, &th, log_h, 20, Margin::symmetric(12, 10), |ui| {
             let h = ui.available_height();
             egui::ScrollArea::vertical()
@@ -2378,10 +2378,10 @@ impl App {
         let mut remove_id: Option<u64> = None;
         let mut clear_finished = false;
 
-        glass_area(ui, &th, 138.0, 20, Margin::symmetric(12, 9), |ui| {
+        glass_area(ui, &th, 124.0, 20, Margin::symmetric(12, 8), |ui| {
             // Заголовок очереди
             ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 22.0),
+                Vec2::new(ui.available_width(), 20.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.label(
@@ -2414,7 +2414,7 @@ impl App {
                     });
                 },
             );
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             let list_h = ui.available_height();
             egui::ScrollArea::vertical()
                 .id_salt("queue")
@@ -2435,10 +2435,10 @@ impl App {
                     }
                     for (i, r) in rows.iter().enumerate() {
                         if i > 0 {
-                            ui.add_space(4.0);
+                            ui.add_space(3.0);
                         }
                         ui.allocate_ui_with_layout(
-                            Vec2::new(ui.available_width(), 28.0),
+                            Vec2::new(ui.available_width(), 26.0),
                             Layout::left_to_right(Align::Center),
                             |ui| {
                                 paint_queue_indicator(
@@ -2469,7 +2469,7 @@ impl App {
                                     tip.push_str(&r.output);
                                 }
                                 ui.allocate_ui_with_layout(
-                                    Vec2::new(title_w, 28.0),
+                                    Vec2::new(title_w, 26.0),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
                                         let resp = ui.add(
