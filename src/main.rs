@@ -288,6 +288,8 @@ struct App {
     // Очередь скачивания
     queue: Vec<QueueItem>,
     next_queue_id: u64,
+    /// На следующем кадре вернуть фокус в поле ссылки (после вставки/добавления в очередь)
+    focus_url_next: bool,
 
     // Автоматизация / тесты
     pending_auto_download: bool,
@@ -364,6 +366,7 @@ impl App {
             url_dirty_at: None,
             queue: Vec::new(),
             next_queue_id: 1,
+            focus_url_next: false,
             pending_auto_download: cli.auto_download,
             pending_close: false,
             exit_at: cli.exit_after.map(|s| Instant::now() + Duration::from_secs(s)),
@@ -778,6 +781,28 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Вставляет ссылку из буфера обмена в поле ввода (как кнопка «Вставить»).
+    /// Если в буфере текст с ссылкой — извлекает её, иначе вставляет текст целиком.
+    fn paste_from_clipboard(&mut self) {
+        let Ok(mut cb) = arboard::Clipboard::new() else {
+            return;
+        };
+        let Ok(text) = cb.get_text() else {
+            return;
+        };
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.url = match extract_url(&text) {
+            Some(u) => u,
+            None => text,
+        };
+        let now = Instant::now();
+        self.url_dirty_at = Some(now.checked_sub(Duration::from_secs(5)).unwrap_or(now));
+        self.focus_url_next = true;
     }
 
     /// Кнопка «Скачать»: скачать текущую ссылку сразу.
@@ -1229,7 +1254,7 @@ impl App {
                             .color(Color32::WHITE),
                     );
                     ui.label(
-                        RichText::new("Вставьте ссылку, выберите качество и нажмите «Скачать»")
+                        RichText::new("Вставьте ссылку (Ctrl+V), выберите качество и нажмите «Скачать»")
                             .font(font_regular(12.5))
                             .color(MUTED),
                     );
@@ -1269,10 +1294,14 @@ impl App {
                                 .color(HINT),
                         );
                     let resp = ui.add_enabled(edit, te);
+                    if self.focus_url_next {
+                        self.focus_url_next = false;
+                        resp.request_focus();
+                    }
                     if resp.changed() {
                         self.url_dirty_at = Some(Instant::now());
                     }
-                    if resp.lost_focus()
+                    if (resp.has_focus() || resp.lost_focus())
                         && ui.input(|i| i.key_pressed(egui::Key::Enter))
                         && self.can_download()
                     {
@@ -1281,18 +1310,7 @@ impl App {
                     if glass_button(ui, "Вставить", edit, btn_w, 32.0, 13.5, BtnIcon::Clipboard)
                         .clicked()
                     {
-                        if let Ok(mut cb) = arboard::Clipboard::new() {
-                            if let Ok(t) = cb.get_text() {
-                                if let Some(u) = extract_url(&t) {
-                                    self.url = u;
-                                } else {
-                                    self.url = t.trim().to_string();
-                                }
-                                let now = Instant::now();
-                                self.url_dirty_at =
-                                    Some(now.checked_sub(Duration::from_secs(5)).unwrap_or(now));
-                            }
-                        }
+                        self.paste_from_clipboard();
                     }
                 },
             );
@@ -1540,6 +1558,8 @@ impl App {
                     .clicked()
                 {
                     self.enqueue_current();
+                    // сразу возвращаем фокус в поле ссылки — можно вставлять следующую (Ctrl+V)
+                    self.focus_url_next = true;
                 }
                 ui.add_space(4.0);
                 if glass_button(ui, "Отмена", self.can_cancel(), 112.0, 46.0, 14.5, BtnIcon::Close)
@@ -2026,6 +2046,17 @@ impl eframe::App for App {
         self.handle_close_request(&ctx);
         self.process_auto();
 
+        // Ctrl+V в любом месте окна (когда ни одно поле ввода не в фокусе и нет
+        // открытых диалогов) — вставить ссылку из буфера обмена в поле «Ссылка».
+        let ctrl_v = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V));
+        if ctrl_v
+            && !self.show_close_confirm
+            && !self.show_deps_confirm
+            && ctx.memory(|m| m.focused().is_none())
+        {
+            self.paste_from_clipboard();
+        }
+
         // Снимок окна для автотестов: --screenshot <файл> --screenshot-delay <мс>
         if !self.screenshot_requested {
             if let (Some(path), Some(t)) = (&self.screenshot_path, self.screenshot_at) {
@@ -2034,7 +2065,8 @@ impl eframe::App for App {
                     let path = path.clone();
                     let done = self.screenshot_done.clone();
                     ctx.request_screenshot(move |img| {
-                        if save_color_image(&path, &img) {
+                        let ok = save_color_image(&path, &img);
+                        if ok {
                             done.store(true, Ordering::SeqCst);
                         }
                     });
@@ -3566,6 +3598,12 @@ fn main() -> eframe::Result {
             .with_title(APP_TITLE)
             .with_icon(make_icon()),
         centered: true,
+        // Частота кадров и так ограничена нашим таймером (~30 к/с). Отключаем vsync,
+        // чтобы окно не подвисало в swap_buffers, если оно открылось позади других окон.
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(
