@@ -140,9 +140,34 @@ enum Job {
         id: u64,
         pid: u32,
         state: DownloadState,
+        /// Параметры запуска (нужны для автоматического повтора при сбое сети).
+        req: DownloadRequest,
+        /// Сколько автоматических повторов уже было.
+        retries: u32,
         /// Если скачивание запущено из очереди — id элемента очереди.
         queue_item: Option<u64>,
     },
+}
+
+/// Сколько раз программа автоматически перезапускает загрузку при сетевых сбоях YouTube.
+const MAX_AUTO_RETRIES: u32 = 2;
+
+/// Похоже ли сообщение об ошибке на временный сетевой сбой YouTube (503, таймаут, обрыв).
+fn is_transient_error(msg: &str) -> bool {
+    let low = msg.to_lowercase();
+    [
+        "503",
+        "service unavailable",
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection aborted",
+        "remote end closed",
+        "temporarily unavailable",
+        "giving up after",
+    ]
+    .iter()
+    .any(|p| low.contains(p))
 }
 
 impl Job {
@@ -189,6 +214,7 @@ struct QueueItem {
 }
 
 /// Параметры одного скачивания (из полей интерфейса или из элемента очереди).
+#[derive(Clone)]
 struct DownloadRequest {
     url: String,
     folder: String,
@@ -648,7 +674,12 @@ impl App {
     // ------------------------------------------------------------------ скачивание и очередь
 
     /// Запускает скачивание с заданными параметрами. Возвращает true, если процесс запущен.
-    fn start_download_now(&mut self, req: DownloadRequest, queue_item: Option<u64>) -> bool {
+    fn start_download_now(
+        &mut self,
+        req: DownloadRequest,
+        queue_item: Option<u64>,
+        retries: u32,
+    ) -> bool {
         if self.job.is_some() {
             return false;
         }
@@ -718,6 +749,8 @@ impl App {
                     id,
                     pid,
                     state: DownloadState::new(abs),
+                    req,
+                    retries,
                     queue_item,
                 });
                 true
@@ -752,7 +785,7 @@ impl App {
             playlist: self.playlist,
             subtitles: subs,
         };
-        self.start_download_now(req, None);
+        self.start_download_now(req, None, 0);
     }
 
     /// Кнопка «В очередь»: добавляет текущую ссылку с выбранными параметрами в очередь
@@ -823,7 +856,7 @@ impl App {
             return;
         };
         let item = self.queue[idx].clone();
-        let ok = self.start_download_now(item.to_request(), Some(item.id));
+        let ok = self.start_download_now(item.to_request(), Some(item.id), 0);
         if !ok {
             // Не удалось запустить (например, папка недоступна) — помечаем элемент
             // ошибкой, чтобы не зациклиться, и переходим к следующему.
@@ -845,7 +878,14 @@ impl App {
         }
     }
 
-    fn complete_download(&mut self, state: DownloadState, code: i32, queue_item: Option<u64>) {
+    fn complete_download(
+        &mut self,
+        state: DownloadState,
+        code: i32,
+        queue_item: Option<u64>,
+        req: DownloadRequest,
+        retries: u32,
+    ) {
         let q_result: Option<(QueueStatus, String)>;
         if state.cancelled {
             self.percent = 0.0;
@@ -880,6 +920,19 @@ impl App {
             let friendly = friendly_error(&msg);
             // Сбрасываем полосу прогресса, чтобы она не выглядела «зависшей» на месте ошибки
             self.percent = 0.0;
+            // Временный сбой YouTube (503, таймаут, обрыв): перезапускаем загрузку заново —
+            // при новой попытке yt-dlp получает свежие ссылки на потоки.
+            if is_transient_error(&msg) && retries < MAX_AUTO_RETRIES {
+                let next = retries + 1;
+                if self.start_download_now(req.clone(), queue_item, next) {
+                    self.add_log(format!("↻ {friendly}"));
+                    self.add_log(format!(
+                        "↻ Повтор загрузки: попытка {next} из {}…",
+                        MAX_AUTO_RETRIES + 1
+                    ));
+                    return;
+                }
+            }
             q_result = Some((QueueStatus::Error, friendly.clone()));
             if !state.last_file.is_empty() {
                 self.set_status(format!("Завершено с ошибками: {friendly}"), StatusKind::Warn);
@@ -980,8 +1033,15 @@ impl App {
                 Event::Exit { job, code } => {
                     if self.job.as_ref().map(|j| j.id()) == Some(job) {
                         if let Some(j) = self.job.take() {
-                            if let Job::Download { state, queue_item, .. } = j {
-                                self.complete_download(state, code, queue_item);
+                            if let Job::Download {
+                                state,
+                                queue_item,
+                                req,
+                                retries,
+                                ..
+                            } = j
+                            {
+                                self.complete_download(state, code, queue_item, req, retries);
                             }
                         }
                         continue;

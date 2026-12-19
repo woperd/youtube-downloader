@@ -346,6 +346,12 @@ pub fn download_args(
         "--windows-filenames".into(),
         "--socket-timeout".into(),
         "20".into(),
+        // Скачивание частями по 10 МБ и повторы: помогает обходить сбои CDN YouTube
+        // (HTTP 503 / обрывы длинных соединений) — неудачная часть перекачивается заново.
+        "--http-chunk-size".into(),
+        "10M".into(),
+        "--retries".into(),
+        "10".into(),
     ];
     deno_args(paths, &mut a);
     if playlist {
