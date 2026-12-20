@@ -310,13 +310,17 @@ pub fn qualities() -> &'static [Quality] {
     // которые Premiere Pro и другие редакторы не читают. H.264 (avc1) в пресетах
     // «1080p/720p/... (MP4)» — самый совместимый вариант для монтажа.
     &[
-        Quality { name: "Лучшее качество (до 4K)", kind: QualityKind::Video, format: "bv*+ba[acodec^=mp4a]/bv*+ba/b" },
+        // «Лучшее» — самое высокое H.264-видео (до 1080p, включая 60 fps): его
+        // понимают Premiere Pro и любые другие редакторы. AV1/VP9 туда не попадают.
+        Quality { name: "Лучшее качество (H.264, до 1080p)", kind: QualityKind::Video, format: "(bv*[vcodec^=avc1]+ba[acodec^=mp4a])/(bv*[vcodec^=avc1]+ba)/(bv*+ba[acodec^=mp4a])/(bv*+ba)/b" },
         Quality { name: "1080p (MP4)", kind: QualityKind::Video, format: "bv*[height<=1080][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=1080][ext=mp4]+ba[acodec^=mp4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]" },
         Quality { name: "720p (MP4)", kind: QualityKind::Video, format: "bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][ext=mp4]+ba[acodec^=mp4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]" },
         Quality { name: "480p (MP4)", kind: QualityKind::Video, format: "bv*[height<=480][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=480][ext=mp4]+ba[acodec^=mp4a]/b[height<=480][ext=mp4]/bv*[height<=480]+ba/b[height<=480]" },
         Quality { name: "360p (MP4)", kind: QualityKind::Video, format: "bv*[height<=360][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=360][ext=mp4]+ba[acodec^=mp4a]/b[height<=360][ext=mp4]/bv*[height<=360]+ba/b[height<=360]" },
         Quality { name: "Аудио — MP3 (лучшее качество)", kind: QualityKind::Mp3, format: "ba/b" },
         Quality { name: "Аудио — оригинал (M4A)", kind: QualityKind::M4a, format: "ba[acodec^=mp4a]/ba/b" },
+        // Максимальное разрешение (1440p/4K и выше) — YouTube отдаёт его только в AV1/VP9.
+        Quality { name: "Максимум — 4K/1440p (AV1/VP9)", kind: QualityKind::Video, format: "(bv*+ba[acodec^=mp4a])/(bv*+ba)/b" },
     ]
 }
 

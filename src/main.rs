@@ -715,7 +715,8 @@ fn queue_quality_label(quality: usize) -> &'static str {
         3 => "480p",
         4 => "360p",
         5 => "MP3",
-        _ => "M4A",
+        6 => "M4A",
+        _ => "4K",
     }
 }
 
