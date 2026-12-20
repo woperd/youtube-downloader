@@ -57,14 +57,13 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn detect() -> Self {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
-
-        let mut candidates = vec![exe_dir.clone()];
-        if let Some(p) = exe_dir.ancestors().nth(3) {
-            candidates.push(p.to_path_buf());
+        let exe_path = std::env::current_exe().ok();
+        let exe_parent = exe_path.as_deref().and_then(|p| p.parent());
+        let mut candidates = vec![exe_parent
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))];
+        if let Some(p) = exe_parent.and_then(|d| d.ancestors().nth(3)).map(Path::to_path_buf) {
+            candidates.push(p);
         }
         if let Ok(cwd) = std::env::current_dir() {
             candidates.push(cwd.clone());
@@ -72,10 +71,22 @@ impl AppPaths {
                 candidates.push(p.to_path_buf());
             }
         }
+        // 1) Переносной вариант — папка bin рядом с exe (или с папкой проекта).
+        // 2) Общая папка компонентов в %LOCALAPPDATA%\YouTubeDownloader\bin: одна на
+        //    компьютер, поэтому новые копии и версии exe не скачивают всё заново.
+        // 3) Если компонентов ещё нет — ставим их сразу в общую папку.
+        let shared = local_appdata_dir();
         let root = candidates
             .into_iter()
             .find(|c| c.join("bin").join("yt-dlp.exe").is_file())
-            .unwrap_or(exe_dir);
+            .or_else(|| {
+                if shared.join("bin").join("yt-dlp.exe").is_file() {
+                    Some(shared.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(shared);
         let bin = root.join("bin");
         Self {
             ytdlp: bin.join("yt-dlp.exe"),
@@ -103,6 +114,15 @@ pub fn appdata_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData\\Roaming")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("YouTubeDownloader")
+}
+
+/// Общая папка программы в %LOCALAPPDATA% (здесь же хранятся компоненты bin).
+pub fn local_appdata_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData\\Local")))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("YouTubeDownloader")
 }
