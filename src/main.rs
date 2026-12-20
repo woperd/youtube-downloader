@@ -1478,7 +1478,10 @@ impl App {
         retries: u32,
     ) {
         let q_result: Option<(QueueStatus, String)>;
+        let final_ext = final_ext_for(qualities()[req.quality.min(qualities().len() - 1)].kind);
         if state.cancelled {
+            // После отмены не оставляем в папке недокачанные куски и временные файлы
+            cleanup_download_artifacts(&state.folder, &state.touched, final_ext, state.started);
             self.percent = 0.0;
             self.set_status("Скачивание отменено.", StatusKind::Warn);
             self.add_log("— Скачивание отменено.");
@@ -1515,7 +1518,17 @@ impl App {
             // при новой попытке yt-dlp получает свежие ссылки на потоки.
             if is_transient_error(&msg) && retries < MAX_AUTO_RETRIES {
                 let next = retries + 1;
+                let carried = state.touched.clone();
                 if self.start_download_now(req.clone(), queue_item, next) {
+                    // Переносим список файлов прошлой попытки: если и повтор не удастся,
+                    // уборка после ошибки удалит всё, что успело скачаться.
+                    if let Some(Job::Download { state: ns, .. }) = &mut self.job {
+                        for t in carried {
+                            if !ns.touched.iter().any(|x| x == &t) {
+                                ns.touched.push(t);
+                            }
+                        }
+                    }
                     self.add_log(format!("↻ {friendly}"));
                     self.add_log(format!(
                         "↻ Повтор загрузки: попытка {next} из {}…",
@@ -1524,6 +1537,8 @@ impl App {
                     return;
                 }
             }
+            // Окончательная ошибка (после всех повторов) — в папке ничего не оставляем
+            cleanup_download_artifacts(&state.folder, &state.touched, final_ext, state.started);
             q_result = Some((QueueStatus::Error, friendly.clone()));
             if !state.last_file.is_empty() {
                 self.set_status(format!("Завершено с ошибками: {friendly}"), StatusKind::Warn);
@@ -1584,7 +1599,11 @@ impl App {
                     cancel.store(true, Ordering::SeqCst);
                     kill_tree(pid_slot.load(Ordering::SeqCst));
                 }
-                Job::Download { pid, .. } => kill_tree(pid),
+                Job::Download { pid, state, req, .. } => {
+                    kill_tree(pid);
+                    let final_ext = final_ext_for(qualities()[req.quality.min(qualities().len() - 1)].kind);
+                    cleanup_download_artifacts(&state.folder, &state.touched, final_ext, state.started);
+                }
             }
         }
     }

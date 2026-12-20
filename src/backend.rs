@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -311,16 +311,18 @@ pub fn qualities() -> &'static [Quality] {
     // «1080p/720p/... (MP4)» — самый совместимый вариант для монтажа.
     &[
         // «Лучшее» — самое высокое H.264-видео (до 1080p, включая 60 fps): его
-        // понимают Premiere Pro и любые другие редакторы. AV1/VP9 туда не попадают.
-        Quality { name: "Лучшее качество (H.264, до 1080p)", kind: QualityKind::Video, format: "(bv*[vcodec^=avc1]+ba[acodec^=mp4a])/(bv*[vcodec^=avc1]+ba)/(bv*+ba[acodec^=mp4a])/(bv*+ba)/b" },
-        Quality { name: "1080p (MP4)", kind: QualityKind::Video, format: "bv*[height<=1080][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=1080][ext=mp4]+ba[acodec^=mp4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]" },
-        Quality { name: "720p (MP4)", kind: QualityKind::Video, format: "bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][ext=mp4]+ba[acodec^=mp4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]" },
-        Quality { name: "480p (MP4)", kind: QualityKind::Video, format: "bv*[height<=480][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=480][ext=mp4]+ba[acodec^=mp4a]/b[height<=480][ext=mp4]/bv*[height<=480]+ba/b[height<=480]" },
-        Quality { name: "360p (MP4)", kind: QualityKind::Video, format: "bv*[height<=360][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=360][ext=mp4]+ba[acodec^=mp4a]/b[height<=360][ext=mp4]/bv*[height<=360]+ba/b[height<=360]" },
+        // понимают Premiere Pro и любые другие редакторы. Приоритет у HLS-потоков
+        // (m3u8): они качаются мелкими фрагментами в несколько соединений и не
+        // обрываются на середине большого файла, как одиночный HTTPS-поток.
+        Quality { name: "Лучшее качество (H.264, до 1080p)", kind: QualityKind::Video, format: "(bv*[vcodec^=avc1][protocol^=m3u8]+ba[acodec^=mp4a])/(bv*[vcodec^=avc1]+ba[acodec^=mp4a])/(bv*[vcodec^=avc1]+ba)/(bv*+ba[acodec^=mp4a])/(bv*+ba)/b" },
+        Quality { name: "1080p (MP4)", kind: QualityKind::Video, format: "(bv*[height<=1080][vcodec^=avc1][protocol^=m3u8]+ba[acodec^=mp4a])/bv*[height<=1080][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=1080][ext=mp4]+ba[acodec^=mp4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]" },
+        Quality { name: "720p (MP4)", kind: QualityKind::Video, format: "(bv*[height<=720][vcodec^=avc1][protocol^=m3u8]+ba[acodec^=mp4a])/bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][ext=mp4]+ba[acodec^=mp4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]" },
+        Quality { name: "480p (MP4)", kind: QualityKind::Video, format: "(bv*[height<=480][vcodec^=avc1][protocol^=m3u8]+ba[acodec^=mp4a])/bv*[height<=480][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=480][ext=mp4]+ba[acodec^=mp4a]/b[height<=480][ext=mp4]/bv*[height<=480]+ba/b[height<=480]" },
+        Quality { name: "360p (MP4)", kind: QualityKind::Video, format: "(bv*[height<=360][vcodec^=avc1][protocol^=m3u8]+ba[acodec^=mp4a])/bv*[height<=360][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=360][ext=mp4]+ba[acodec^=mp4a]/b[height<=360][ext=mp4]/bv*[height<=360]+ba/b[height<=360]" },
         Quality { name: "Аудио — MP3 (лучшее качество)", kind: QualityKind::Mp3, format: "ba/b" },
         Quality { name: "Аудио — оригинал (M4A)", kind: QualityKind::M4a, format: "ba[acodec^=mp4a]/ba/b" },
         // Максимальное разрешение (1440p/4K и выше) — YouTube отдаёт его только в AV1/VP9.
-        Quality { name: "Максимум — 4K/1440p (AV1/VP9)", kind: QualityKind::Video, format: "(bv*+ba[acodec^=mp4a])/(bv*+ba)/b" },
+        Quality { name: "Максимум — 4K/1440p (AV1/VP9)", kind: QualityKind::Video, format: "(bv*[protocol^=m3u8]+ba[acodec^=mp4a])/(bv*+ba[acodec^=mp4a])/(bv*+ba)/b" },
     ]
 }
 
@@ -379,6 +381,12 @@ pub fn download_args(
         "10M".into(),
         "--retries".into(),
         "10".into(),
+        // Фрагментированные (HLS/m3u8) потоки качаем в 4 соединения и с запасом
+        // повторов на фрагмент — обрывы связи на середине файла не страшны.
+        "--fragment-retries".into(),
+        "20".into(),
+        "--concurrent-fragments".into(),
+        "4".into(),
     ];
     deno_args(paths, &mut a);
     if playlist {
@@ -760,6 +768,120 @@ fn parse_item_of(line: &str) -> Option<(usize, usize)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
+/// Расширение готового файла для каждого типа качества.
+pub fn final_ext_for(kind: QualityKind) -> &'static str {
+    match kind {
+        QualityKind::Video => "mp4",
+        QualityKind::Mp3 => "mp3",
+        QualityKind::M4a => "m4a",
+    }
+}
+
+/// Основа имени файла ролика без расширения и без суффикса формата `.fNNN`:
+/// «Название [id].f299.mp4» → «Название [id]».
+fn youtube_stem(file_name: &str) -> Option<String> {
+    let mut name = file_name.trim();
+    loop {
+        let low = name.to_ascii_lowercase();
+        if low.ends_with(".part") || low.ends_with(".ytdl") {
+            name = &name[..name.len() - 5];
+        } else {
+            break;
+        }
+    }
+    let dot = name.rfind('.')?;
+    let ext = &name[dot + 1..];
+    if ext.is_empty() || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mut base = &name[..dot];
+    if let Some(d) = base.rfind('.') {
+        let suf = &base[d + 1..];
+        if suf.len() >= 2 && suf.starts_with('f') && suf[1..].chars().all(|c| c.is_ascii_digit()) {
+            base = &base[..d];
+        }
+    }
+    if base.to_ascii_lowercase().ends_with(".temp") {
+        base = &base[..base.len() - 5];
+    }
+    if base.is_empty() {
+        None
+    } else {
+        Some(base.to_string())
+    }
+}
+
+fn is_format_tail(tail: &str) -> bool {
+    let first = tail.split('.').next().unwrap_or("");
+    first.len() >= 2 && first.starts_with('f') && first[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+/// Убирает всё, что осталось в папке от неудачной или отменённой загрузки:
+/// `.part`/`.ytdl`/фрагменты HLS, промежуточные `.fNNN.*`, недокачанные
+/// исходники аудио и временные файлы объединения. Готовый итоговый файл
+/// (и любые старые файлы, созданные до начала загрузки) не трогает.
+pub fn cleanup_download_artifacts(folder: &Path, touched: &[String], final_ext: &str, started: SystemTime) {
+    let mut stems: Vec<String> = Vec::new();
+    for t in touched {
+        if let Some(s) = youtube_stem(t) {
+            if !stems.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
+                stems.push(s);
+            }
+        }
+    }
+    if stems.is_empty() {
+        return;
+    }
+    let cutoff = started.checked_sub(Duration::from_secs(2));
+    let Ok(rd) = fs::read_dir(folder) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(meta) = e.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(stem_len) = stems
+            .iter()
+            .find(|stem| {
+                name.len() > stem.len() + 1
+                    && name.as_bytes().get(stem.len()) == Some(&b'.')
+                    && name[..stem.len()].eq_ignore_ascii_case(stem)
+            })
+            .map(|s| s.len() + 1)
+        else {
+            continue;
+        };
+        if stem_len > name.len() {
+            continue;
+        }
+        let tail = &name[stem_len..];
+        let tail_low = tail.to_ascii_lowercase();
+        // Готовый итоговый файл не трогаем
+        if tail_low == final_ext.to_ascii_lowercase() {
+            continue;
+        }
+        let is_temp = tail_low.ends_with(".part")
+            || tail_low.contains(".part-")
+            || tail_low.ends_with(".ytdl")
+            || tail_low.ends_with(".tmp")
+            || tail_low.starts_with("temp.")
+            || tail_low.contains(".temp.")
+            || is_format_tail(&tail_low);
+        let created_now = match (meta.modified(), cutoff) {
+            (Ok(m), Some(c)) => m >= c,
+            _ => true,
+        };
+        if is_temp || created_now {
+            let _ = fs::remove_file(&p);
+        }
+    }
+}
+
 pub struct DownloadState {
     pub folder: PathBuf,
     pub error: String,
@@ -773,6 +895,10 @@ pub struct DownloadState {
     pub last_file: String,
     pub post: bool,
     pub phase: String,
+    /// Имена файлов, которые yt-dlp создаёт для этого видео (нужны для уборки после ошибки).
+    pub touched: Vec<String>,
+    /// Когда начата эта попытка загрузки (чтобы не удалить старые чужие файлы).
+    pub started: SystemTime,
 }
 
 impl DownloadState {
@@ -790,6 +916,14 @@ impl DownloadState {
             last_file: String::new(),
             post: false,
             phase: "Подготовка…".into(),
+            touched: Vec::new(),
+            started: SystemTime::now(),
+        }
+    }
+
+    fn touch(&mut self, name: &str) {
+        if !name.is_empty() && !self.touched.iter().any(|n| n == name) {
+            self.touched.push(name.to_string());
         }
     }
 
@@ -895,6 +1029,7 @@ impl DownloadState {
         }
         if let Some(rest) = trim.strip_prefix("[download] Destination: ") {
             let name = file_name_of(rest);
+            self.touch(&name);
             add_log(log, format!("Скачивание: {name}"));
             self.phase = "Скачивание…".into();
             // Если файл скачивается одним потоком (без объединения/конвертации),
@@ -907,6 +1042,7 @@ impl DownloadState {
         if let Some(rest) = trim.strip_prefix("[Merger] Merging formats into \"") {
             let path = rest.trim_end_matches('"');
             let name = file_name_of(path);
+            self.touch(&name);
             self.last_file = name.clone();
             self.post = true;
             self.percent = 100.0;
@@ -916,6 +1052,7 @@ impl DownloadState {
         }
         if let Some(rest) = trim.strip_prefix("[ExtractAudio] Destination: ") {
             let name = file_name_of(rest.trim_end_matches('"'));
+            self.touch(&name);
             self.last_file = name.clone();
             self.post = true;
             self.percent = 100.0;
