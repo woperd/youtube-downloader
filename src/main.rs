@@ -1742,6 +1742,39 @@ impl App {
         }
     }
 
+    /// Своя рамка окна: у неразвёрнутого окна ловим края и углы, чтобы менять размер.
+    fn handle_window_edges(&mut self, ctx: &egui::Context, full: Rect) {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if maximized {
+            return;
+        }
+        let (pointer, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_pressed()));
+        let Some(p) = pointer else { return };
+        if !full.contains(p) {
+            return;
+        }
+        let m = 6.0;
+        let west = p.x - full.left() < m;
+        let east = full.right() - p.x < m;
+        let north = p.y - full.top() < m;
+        let south = full.bottom() - p.y < m;
+        let (dir, cursor) = match (north, south, west, east) {
+            (true, _, true, _) => (egui::viewport::ResizeDirection::NorthWest, CursorIcon::ResizeNwSe),
+            (true, _, _, true) => (egui::viewport::ResizeDirection::NorthEast, CursorIcon::ResizeNeSw),
+            (_, true, true, _) => (egui::viewport::ResizeDirection::SouthWest, CursorIcon::ResizeNeSw),
+            (_, true, _, true) => (egui::viewport::ResizeDirection::SouthEast, CursorIcon::ResizeNwSe),
+            (true, _, _, _) => (egui::viewport::ResizeDirection::North, CursorIcon::ResizeVertical),
+            (_, true, _, _) => (egui::viewport::ResizeDirection::South, CursorIcon::ResizeVertical),
+            (_, _, true, _) => (egui::viewport::ResizeDirection::West, CursorIcon::ResizeHorizontal),
+            (_, _, _, true) => (egui::viewport::ResizeDirection::East, CursorIcon::ResizeHorizontal),
+            _ => return,
+        };
+        ctx.set_cursor_icon(cursor);
+        if pressed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
+    }
+
     fn process_auto(&mut self) {
         // Автопроверка ссылки (не зависит от того, идёт ли скачивание)
         if self.deps_ready && !self.pending_auto_download {
@@ -1793,7 +1826,26 @@ impl App {
                 .inner_margin(Margin::symmetric(10, 6))
         };
 
-        // ---- Шапка ----
+        // ---- Шапка (она же заголовок окна: за свободное место можно тянуть окно) ----
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let head_rect = ui.max_rect();
+        let drag_rect = Rect::from_min_max(
+            pos2(head_rect.left() - 18.0, 5.0),
+            pos2(head_rect.right() + 18.0, head_rect.top() + 50.0),
+        );
+        let drag = ui.interact(
+            drag_rect,
+            egui::Id::unique("title_bar_drag"),
+            Sense::click_and_drag(),
+        );
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if drag.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        let mut win_min = false;
+        let mut win_toggle_max = false;
+        let mut win_close = false;
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), 50.0),
             Layout::left_to_right(Align::Center),
@@ -1814,7 +1866,17 @@ impl App {
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Справа налево: сначала шестерёнка настроек, левее — «Обновить yt-dlp»
+                    // Справа налево: кнопки окна, затем шестерёнка настроек и «Обновить yt-dlp»
+                    if win_button(ui, WinBtn::Close, false, &th).clicked() {
+                        win_close = true;
+                    }
+                    if win_button(ui, WinBtn::Maximize, maximized, &th).clicked() {
+                        win_toggle_max = true;
+                    }
+                    if win_button(ui, WinBtn::Minimize, false, &th).clicked() {
+                        win_min = true;
+                    }
+                    ui.add_space(8.0);
                     if gear_button(ui, 34.0, true, &th).clicked() {
                         open_settings = true;
                     }
@@ -1825,6 +1887,19 @@ impl App {
                 });
             },
         );
+        if win_min {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        if win_toggle_max {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        if win_close {
+            if self.is_downloading() && !self.allow_close {
+                self.show_close_confirm = true;
+            } else {
+                self.pending_close = true;
+            }
+        }
         ui.add_space(8.0);
 
         // ---- Строка ссылки (стеклянная «пилюля») ----
@@ -2935,6 +3010,7 @@ impl eframe::App for App {
         }
 
         let full = ui.max_rect();
+        self.handle_window_edges(&ctx, full);
         let time = ctx.input(|i| i.time) as f32;
         // Для статичного фона время «замораживается» на нуле
         let bg_time = if self.theme.animate() { time } else { 0.0 };
@@ -4022,9 +4098,9 @@ fn gear_button(ui: &mut egui::Ui, size: f32, enabled: bool, th: &UiTheme) -> egu
         let (tl, tr, bl, br) = if pressed {
             (rgba(255, 255, 255, 20), rgba(255, 255, 255, 12), rgba(255, 255, 255, 16), rgba(255, 255, 255, 8))
         } else if hovered {
-            (rgba(255, 255, 255, 50), rgba(255, 255, 255, 24), rgba(255, 255, 255, 38), rgba(170, 195, 255, 16))
+            (rgba(255, 255, 255, 50), rgba(255, 255, 255, 24), rgba(255, 255, 255, 38), th.glow(24))
         } else {
-            (rgba(255, 255, 255, 32), rgba(255, 255, 255, 12), rgba(255, 255, 255, 22), rgba(160, 190, 255, 8))
+            (rgba(255, 255, 255, 32), rgba(255, 255, 255, 12), rgba(255, 255, 255, 22), th.glow(10))
         };
         gradient_round_rect(p, rect, rad, tl, tr, bl, br);
         p.rect_stroke(
@@ -4081,6 +4157,160 @@ fn gear_button(ui: &mut egui::Ui, size: f32, enabled: bool, th: &UiTheme) -> egu
     } else {
         resp
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WinBtn {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// Кнопка управления окном (свернуть / развернуть / закрыть) в стиле программы.
+/// Рисуется вместо стандартной рамки Windows.
+fn win_button(ui: &mut egui::Ui, kind: WinBtn, maximized: bool, th: &UiTheme) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(32.0, 28.0), Sense::hover());
+    let id = ui.scope_id().with(("win_btn", kind as u8, rect.min.x.to_bits(), rect.min.y.to_bits()));
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let cr = CornerRadius::same(9);
+    let p = ui.painter();
+    let is_close = kind == WinBtn::Close;
+    if hovered && is_close {
+        let base = if pressed {
+            Color32::from_rgb(166, 46, 68)
+        } else {
+            Color32::from_rgb(212, 62, 88)
+        };
+        p.rect_filled(rect, cr, base);
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, rgba(255, 205, 214, 130)),
+            StrokeKind::Inside,
+        );
+    } else if th.glass && th.light {
+        let a = if pressed { 135 } else if hovered { 242 } else { 188 };
+        gradient_round_rect(
+            p,
+            rect,
+            9.0,
+            rgba(255, 255, 255, a),
+            rgba(255, 255, 255, (a as f32 * 0.76) as u8),
+            rgba(255, 255, 255, (a as f32 * 0.88) as u8),
+            rgba(255, 255, 255, (a as f32 * 0.64) as u8),
+        );
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, rgba(255, 255, 255, if hovered { 252 } else { 210 })),
+            StrokeKind::Inside,
+        );
+    } else if th.glass {
+        if hovered && !pressed {
+            p.add(
+                Shadow {
+                    offset: [0, 3],
+                    blur: 14,
+                    spread: 0,
+                    color: th.glow(80),
+                }
+                .as_shape(rect, cr),
+            );
+        }
+        let (tl, tr, bl, br) = if pressed {
+            (
+                rgba(255, 255, 255, 20),
+                rgba(255, 255, 255, 12),
+                rgba(255, 255, 255, 16),
+                rgba(255, 255, 255, 8),
+            )
+        } else if hovered {
+            (
+                rgba(255, 255, 255, 52),
+                rgba(255, 255, 255, 24),
+                rgba(255, 255, 255, 38),
+                th.glow(24),
+            )
+        } else {
+            (
+                rgba(255, 255, 255, 26),
+                rgba(255, 255, 255, 10),
+                rgba(255, 255, 255, 18),
+                th.glow(8),
+            )
+        };
+        gradient_round_rect(p, rect, 9.0, tl, tr, bl, br);
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, rgba(255, 255, 255, if hovered { 112 } else { 54 })),
+            StrokeKind::Inside,
+        );
+    } else {
+        let base = if pressed {
+            th.solid_btn_down
+        } else if hovered {
+            th.solid_btn_hover
+        } else {
+            th.solid_btn
+        };
+        gradient_round_rect(p, rect, 9.0, lighten(base, 0.06), base, base, darken(base, 0.07));
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(
+                1.0,
+                if hovered {
+                    lighten(th.solid_input_border, 0.18)
+                } else {
+                    th.solid_input_border
+                },
+            ),
+            StrokeKind::Inside,
+        );
+    }
+    let col = if is_close && hovered {
+        Color32::WHITE
+    } else if th.light {
+        th.text
+    } else {
+        Color32::WHITE
+    };
+    let c = rect.center();
+    let s = Stroke::new(1.6, col);
+    match kind {
+        WinBtn::Minimize => {
+            p.line_segment([pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)], s);
+        }
+        WinBtn::Maximize => {
+            if maximized {
+                // Значок «восстановить»: передний квадрат и видимая часть заднего
+                let front = Rect::from_min_max(pos2(c.x - 1.5, c.y - 5.0), pos2(c.x + 5.0, c.y + 1.5));
+                p.rect_stroke(front, CornerRadius::same(1), s, StrokeKind::Inside);
+                p.add(egui::Shape::line(
+                    vec![
+                        pos2(c.x - 1.5, c.y - 1.5),
+                        pos2(c.x - 5.0, c.y - 1.5),
+                        pos2(c.x - 5.0, c.y + 5.0),
+                        pos2(c.x + 1.5, c.y + 5.0),
+                        pos2(c.x + 1.5, c.y + 1.5),
+                    ],
+                    s,
+                ));
+            } else {
+                let r = Rect::from_center_size(c, Vec2::splat(9.6));
+                p.rect_stroke(r, CornerRadius::same(1), s, StrokeKind::Inside);
+            }
+        }
+        WinBtn::Close => {
+            let d = 4.6;
+            p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], s);
+            p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], s);
+        }
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Стеклянный переключатель-«чип» с круглым индикатором.
@@ -5259,6 +5489,8 @@ fn main() -> eframe::Result {
             .with_inner_size([WIN_W, WIN_H])
             .with_min_inner_size([MIN_W, MIN_H])
             .with_resizable(true)
+            // Без стандартной рамки Windows: шапка и кнопки окна рисуются в стиле программы
+            .with_decorations(false)
             .with_title(APP_TITLE)
             .with_icon(make_icon(&default_theme)),
         centered: true,
