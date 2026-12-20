@@ -305,14 +305,18 @@ pub struct Quality {
 }
 
 pub fn qualities() -> &'static [Quality] {
+    // В селекторах форматов звук выбираем только AAC (acodec^=mp4a): YouTube
+    // для части роликов отдаёт в m4a-контейнере Opus/IAMF или объёмный AC-3/E-AC-3,
+    // которые Premiere Pro и другие редакторы не читают. H.264 (avc1) в пресетах
+    // «1080p/720p/... (MP4)» — самый совместимый вариант для монтажа.
     &[
-        Quality { name: "Лучшее качество (до 4K)", kind: QualityKind::Video, format: "bv*+ba[ext=m4a]/bv*+ba/b" },
-        Quality { name: "1080p (MP4)", kind: QualityKind::Video, format: "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]" },
-        Quality { name: "720p (MP4)", kind: QualityKind::Video, format: "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]" },
-        Quality { name: "480p (MP4)", kind: QualityKind::Video, format: "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480]" },
-        Quality { name: "360p (MP4)", kind: QualityKind::Video, format: "bv*[height<=360][ext=mp4]+ba[ext=m4a]/b[height<=360]" },
+        Quality { name: "Лучшее качество (до 4K)", kind: QualityKind::Video, format: "bv*+ba[acodec^=mp4a]/bv*+ba/b" },
+        Quality { name: "1080p (MP4)", kind: QualityKind::Video, format: "bv*[height<=1080][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=1080][ext=mp4]+ba[acodec^=mp4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]" },
+        Quality { name: "720p (MP4)", kind: QualityKind::Video, format: "bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][ext=mp4]+ba[acodec^=mp4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]" },
+        Quality { name: "480p (MP4)", kind: QualityKind::Video, format: "bv*[height<=480][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=480][ext=mp4]+ba[acodec^=mp4a]/b[height<=480][ext=mp4]/bv*[height<=480]+ba/b[height<=480]" },
+        Quality { name: "360p (MP4)", kind: QualityKind::Video, format: "bv*[height<=360][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=360][ext=mp4]+ba[acodec^=mp4a]/b[height<=360][ext=mp4]/bv*[height<=360]+ba/b[height<=360]" },
         Quality { name: "Аудио — MP3 (лучшее качество)", kind: QualityKind::Mp3, format: "ba/b" },
-        Quality { name: "Аудио — оригинал (M4A)", kind: QualityKind::M4a, format: "ba[ext=m4a]/ba/b" },
+        Quality { name: "Аудио — оригинал (M4A)", kind: QualityKind::M4a, format: "ba[acodec^=mp4a]/ba/b" },
     ]
 }
 
@@ -391,6 +395,11 @@ pub fn download_args(
         QualityKind::Video => {
             a.push("--merge-output-format".into());
             a.push("mp4".into());
+            // При объединении звук всегда перекодируется в стерео AAC: так файл
+            // открывается в Premiere Pro и других редакторах, даже если YouTube
+            // отдал Opus, IAMF или многоканальный AC-3/E-AC-3.
+            a.push("--postprocessor-args".into());
+            a.push("Merger+ffmpeg:-c:a aac -b:a 256k -ac 2".into());
             if subs {
                 for s in [
                     "--write-subs",
@@ -415,7 +424,20 @@ pub fn download_args(
                 a.push(s.into());
             }
         }
-        QualityKind::M4a => {}
+        QualityKind::M4a => {
+            // Всегда сохраняем настоящий M4A с AAC (и обложкой), даже если у ролика
+            // нет готовой m4a-дорожки и скачался Opus/другой формат.
+            for s in [
+                "-x",
+                "--audio-format",
+                "m4a",
+                "--audio-quality",
+                "0",
+                "--embed-thumbnail",
+            ] {
+                a.push(s.into());
+            }
+        }
     }
     a.push("--progress-template".into());
     a.push(

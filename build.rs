@@ -26,8 +26,8 @@ fn main() {
         let rc = out_dir.join("resource.rc");
         let content = r#"1 ICON "app.ico"
 1 VERSIONINFO
-FILEVERSION 1,3,0,0
-PRODUCTVERSION 1,3,0,0
+FILEVERSION 1,3,1,0
+PRODUCTVERSION 1,3,1,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -39,10 +39,10 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "FileDescription", "YouTube Downloader - download videos from YouTube"
-      VALUE "FileVersion", "1.3.0"
+      VALUE "FileVersion", "1.3.1"
       VALUE "LegalCopyright", "MIT License"
       VALUE "ProductName", "YouTube Downloader"
-      VALUE "ProductVersion", "1.3.0"
+      VALUE "ProductVersion", "1.3.1"
     END
   END
   BLOCK "VarFileInfo"
@@ -76,8 +76,8 @@ END
     res.set_icon("app.ico");
     res.set("ProductName", "YouTube Downloader");
     res.set("FileDescription", "YouTube Downloader - download videos from YouTube");
-    res.set("ProductVersion", "1.3.0");
-    res.set("FileVersion", "1.3.0");
+    res.set("ProductVersion", "1.3.1");
+    res.set("FileVersion", "1.3.1");
     res.set("LegalCopyright", "MIT License");
     if let Err(e) = res.compile() {
         panic!("Failed to compile Windows resources (icon/version info): {e}");
